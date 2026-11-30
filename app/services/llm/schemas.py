@@ -12,6 +12,7 @@ from app.core.db import get_db
 from app.core.deps import get_current_admin
 from app.core.models import Model, Provider
 from app.services.llm import proxy
+from app.services.llm.capability import guess_capability
 from app.services.llm.dispatch import build_models_request
 
 # ---------------- 契约 ----------------
@@ -19,6 +20,9 @@ class FetchedModel(BaseModel):
     id: str
     owned_by: str = ""
     context_window: int = 0
+    # 上游无统一能力字段，这里根据异构元数据自动推断，供前端预选
+    suggested_capability: str = "chat"
+    capability_hint: str = ""
 
 
 class FetchModelsResult(BaseModel):
@@ -192,14 +196,26 @@ async def fetch_models(
         return FetchModelsResult(ok=False, message="返回内容非 JSON", models=[])
 
     raw = data.get("data", []) if isinstance(data, dict) else []
-    models = [
-        FetchedModel(
-            id=str(item.get("id") or item.get("name") or ""),
+    models = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or item.get("name") or "")
+        if not mid:
+            continue
+        cap, hint = guess_capability(item)
+        # 上下文长度在上游字段不统一，逐个尝试
+        ctx = (item.get("context_window") or item.get("context_length")
+               or item.get("max_model_len") or 0)
+        try:
+            ctx = int(ctx)
+        except (TypeError, ValueError):
+            ctx = 0
+        models.append(FetchedModel(
+            id=mid,
             owned_by=str(item.get("owned_by") or item.get("display_name") or ""),
-            context_window=int(item.get("context_window") or 0),
-        )
-        for item in raw
-        if isinstance(item, dict)
-    ]
-    models = [m for m in models if m.id]
+            context_window=ctx,
+            suggested_capability=cap,
+            capability_hint=hint,
+        ))
     return FetchModelsResult(ok=True, message=f"获取到 {len(models)} 个模型", models=models)

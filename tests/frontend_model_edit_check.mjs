@@ -60,7 +60,14 @@ function makeEl(key) {
 
 const editBtns = MODELS.map((m) => ({ dataset: { edit: m.id }, onclick: null }));
 const delBtns = MODELS.map((m) => ({ dataset: { del: m.id }, onclick: null }));
-const addBtns = [{ dataset: { add: "fetched-img-1" }, onclick: null }];
+const FETCHED = [
+  { id: "fetched-chat-1", suggested_capability: "chat", capability_hint: "上游标记 mode=chat" },
+  { id: "fetched-img-1", suggested_capability: "image", capability_hint: "输出模态 ['image']" },
+  { id: "fetched-vid-1", suggested_capability: "video", capability_hint: "模型名推断" },
+];
+const addBtns = FETCHED.map((m) => ({
+  dataset: { add: m.id, cap: m.suggested_capability }, onclick: null,
+}));
 
 const els = {};
 function $(sel) {
@@ -86,7 +93,7 @@ async function api(apiPath, method = "GET", body) {
   calls.push({ path: apiPath, method, body });
   if (method === "GET" && apiPath.startsWith("/api/admin/models")) return MODELS;
   if (method === "POST" && apiPath.includes("/fetch-models")) {
-    return { ok: true, models: [{ id: "fetched-img-1" }] };
+    return { ok: true, models: FETCHED };
   }
   return {};
 }
@@ -140,17 +147,43 @@ await $("#m-add").onclick();
 expect(calls.some((c) => c.method === "POST" && c.path === "/api/admin/models"),
   "新增模式仍走 POST /api/admin/models（兼容）");
 
-// 6) 从上游拉取时可预设能力
+// 6) 从上游拉取：自动识别能力并标注
 calls.length = 0;
 $("#modal-root #fetch").onclick && await $("#modal-root #fetch").onclick();
-expect($("#modal-root #fetched").innerHTML.includes("fetch-cap"), "拉取结果区提供能力选择控件");
-$("#modal-root #fetch-cap").value = "video";
+const fetchedHtml = $("#modal-root #fetched").innerHTML;
+expect(fetchedHtml.includes("fetch-cap"), "拉取结果区提供能力覆盖下拉");
+expect(fetchedHtml.includes("自动识别"), "展示自动识别汇总");
+expect(fetchedHtml.includes("文生图") && fetchedHtml.includes("文生视频"), "汇总含识别出的生成类能力");
+expect(addBtns[1].dataset.cap === "image" && addBtns[2].dataset.cap === "video",
+  "按钮携带上游建议能力（image/video）");
+
+// 6a) 单个添加：默认按各模型建议（不覆盖）
+$("#modal-root #fetch-cap").value = "";
 $("#modal-root #fetch-unit").value = "1.2";
-await addBtns[0].onclick();
+await addBtns[1].onclick();
 const fetchPost = calls.find((c) => c.method === "POST" && c.path === "/api/admin/models");
-expect(fetchPost?.body?.capability === "video", "拉取添加时携带预设 capability=video",
+expect(fetchPost?.body?.capability === "image", "单个添加按该模型建议 capability=image",
   "实际=" + fetchPost?.body?.capability);
-expect(fetchPost?.body?.unit_price === 1.2, "拉取添加时携带预设 unit_price=1.2");
+expect(fetchPost?.body?.unit_price === 1.2, "拉取添加时携带 unit_price=1.2");
+
+// 6b) 覆盖下拉生效
+calls.length = 0;
+$("#modal-root #fetch-cap").value = "video";
+await addBtns[1].onclick();
+const overridePost = calls.find((c) => c.method === "POST" && c.path === "/api/admin/models");
+expect(overridePost?.body?.capability === "video", "覆盖下拉可统一改能力为 video",
+  "实际=" + overridePost?.body?.capability);
+
+// 6c) 一键按建议批量添加
+calls.length = 0;
+$("#modal-root #fetch-cap").value = "";
+await $("#modal-root #fetch-add-all").onclick();
+expect(calls.filter((c) => c.method === "POST" && c.path === "/api/admin/models").length === 3,
+  "一键批量添加全部 3 个模型");
+expect(calls.some((c) => c.body?.capability === "image") &&
+       calls.some((c) => c.body?.capability === "video") &&
+       calls.some((c) => c.body?.capability === "chat"),
+  "批量添加按各自建议能力分别落库");
 
 console.log(`\n通过 ${passed} / 失败 ${failed}`);
 if (failed) process.exit(1);

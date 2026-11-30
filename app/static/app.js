@@ -821,26 +821,39 @@
       try {
         const r = await api(`/api/admin/providers/${p.id}/fetch-models`, "POST");
         if (!r.ok) { $("#modal-root #fetched").innerHTML = `<div class="hint-box" style="color:var(--err)">${esc(r.message)}</div>`; return; }
-        $("#modal-root #fetched").innerHTML = `<div class="section-title">上游返回 ${r.models.length} 个（点击添加）</div>
+        const CAP_LABEL = {chat:"对话", image:"文生图", video:"文生视频", audio:"语音", embedding:"向量"};
+        const counts = {};
+        r.models.forEach((m) => { const c = m.suggested_capability || "chat"; counts[c] = (counts[c] || 0) + 1; });
+        const summary = Object.entries(counts).map(([c, n]) => `${CAP_LABEL[c] || c} ${n}`).join(" · ") || "无";
+        const shown = r.models.slice(0, 80);
+        $("#modal-root #fetched").innerHTML = `<div class="section-title">上游返回 ${r.models.length} 个（自动识别：${summary}）</div>
+          <div class="hint-box">已根据上游元数据自动识别能力类型；点单个模型按建议添加，或一键批量添加。识别不准可添加后在列表点「编辑」修改。</div>
           <div class="form-row" style="margin-top:8px">
-            <div class="field"><span>新添加模型的能力类型</span><select id="fetch-cap">
-              <option value="chat">对话（chat）</option>
-              <option value="image">文生图（image）</option>
-              <option value="video">文生视频（video）</option>
-              <option value="audio">语音（audio）</option>
-              <option value="embedding">向量（embedding）</option>
+            <div class="field"><span>能力覆盖（选填）</span><select id="fetch-cap">
+              <option value="">按各模型建议（推荐）</option>
+              <option value="chat">统一为 对话</option>
+              <option value="image">统一为 文生图</option>
+              <option value="video">统一为 文生视频</option>
+              <option value="audio">统一为 语音</option>
+              <option value="embedding">统一为 向量</option>
             </select></div>
             <div class="field"><span>单次价（生成类，添加后可在列表编辑）</span><input id="fetch-unit" type="number" step="0.0001" value="0" /></div>
           </div>
+          <div style="margin-top:8px"><button class="btn-ghost btn-sm" id="fetch-add-all">按建议添加全部 ${shown.length} 个</button></div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
-            ${r.models.slice(0, 80).map((m) => `<button class="btn-ghost btn-sm" data-add="${esc(m.id)}">${esc(m.id)}</button>`).join("")}
+            ${shown.map((m) => {
+              const cap = m.suggested_capability || "chat";
+              const label = CAP_LABEL[cap] || cap;
+              const hint = m.capability_hint ? "（" + m.capability_hint + "）" : "";
+              return `<button class="btn-ghost btn-sm" data-add="${esc(m.id)}" data-cap="${esc(cap)}" title="建议能力 ${label}${esc(hint)}">${esc(m.id)} <span class="tag ${cap === "chat" ? "" : "ok"}">${label}</span></button>`;
+            }).join("")}
           </div>`;
         $$("#modal-root [data-add]").forEach((b) => {
           b.onclick = async () => {
             try {
               await api("/api/admin/models", "POST", {
                 provider_id: p.id, name: b.dataset.add, provider_model: b.dataset.add,
-                capability: $("#modal-root #fetch-cap").value,
+                capability: $("#modal-root #fetch-cap").value || b.dataset.cap || "chat",
                 unit_price: Number($("#modal-root #fetch-unit").value || 0),
               });
               toast("已添加 " + b.dataset.add);
@@ -848,6 +861,23 @@
             } catch (e) { toast(e.message, "err"); }
           };
         });
+        $("#modal-root #fetch-add-all").onclick = async () => {
+          if (!confirm("按识别结果添加全部 " + shown.length + " 个模型？已存在的会跳过。")) return;
+          const override = $("#modal-root #fetch-cap").value;
+          let ok = 0, skip = 0;
+          for (const b of $$("#modal-root [data-add]")) {
+            try {
+              await api("/api/admin/models", "POST", {
+                provider_id: p.id, name: b.dataset.add, provider_model: b.dataset.add,
+                capability: override || b.dataset.cap || "chat",
+                unit_price: Number($("#modal-root #fetch-unit").value || 0),
+              });
+              ok++;
+            } catch (e) { skip++; }
+          }
+          toast("已添加 " + ok + " 个，跳过 " + skip + " 个");
+          draw();
+        };
       } catch (e) { $("#modal-root #fetched").innerHTML = `<div class="hint-box" style="color:var(--err)">${esc(e.message)}</div>`; }
     };
 
