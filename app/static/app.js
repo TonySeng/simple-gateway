@@ -696,18 +696,21 @@
         <td>${esc(m.output_price)}</td>
         <td>${esc(m.unit_price)}</td>
         <td>${num(m.context_window)}</td>
-        <td><button class="btn-danger btn-sm" data-del="${esc(m.id)}">删除</button></td>
+        <td style="white-space:nowrap"><button class="btn-ghost btn-sm" data-edit="${esc(m.id)}">编辑</button> <button class="btn-danger btn-sm" data-del="${esc(m.id)}">删除</button></td>
       </tr>`).join("") || '<tr><td colspan="8" class="muted small">还没有模型，先拉取或手动添加</td></tr>';
 
       $("#models-body").innerHTML = `
-        <div class="hint-box">对外暴露的模型名 → 上游真实模型 ID。对话模型按每 1K tokens 单价计费；文生图/文生视频按「每次/每张」单价计费。</div>
+        <div class="hint-box">对外暴露的模型名 → 上游真实模型 ID。对话模型按每 1K tokens 单价计费；文生图/文生视频按「每次/每张」单价计费。已有模型点「编辑」即可修改能力类型与单价，无需删除重建。</div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>模型名</th><th>上游 ID</th><th>能力</th><th>输入价</th><th>输出价</th><th>单次价</th><th>上下文</th><th></th></tr></thead>
             <tbody>${rows}</tbody>
           </table>
         </div>
-        <div class="section-title">新增模型</div>
+        <div class="section-title">新增 / 编辑模型</div>
+        <div id="m-edit-hint" class="hint-box" style="display:none;border-color:rgba(96,165,250,.4)">
+          正在编辑 <b id="m-edit-name"></b> · 保存后列表刷新　<button class="link" id="m-cancel-edit">取消编辑</button>
+        </div>
         <div class="form-row">
           <div class="field"><span>模型名（对外）</span><input id="m-name" placeholder="gpt-4o" /></div>
           <div class="field"><span>上游模型 ID</span><input id="m-up" placeholder="留空同模型名" /></div>
@@ -732,28 +735,72 @@
         </div>
         <div id="fetched"></div>`;
 
+      // 编辑态：null 表示新增模式；否则为正在编辑的 model id
+      let editingId = null;
+      const resetForm = () => {
+        editingId = null;
+        $("#m-name").value = "";
+        $("#m-up").value = "";
+        $("#m-cap").value = "chat";
+        $("#m-unit").value = 0;
+        $("#m-in").value = 0;
+        $("#m-out").value = 0;
+        $("#m-ctx").value = 0;
+        $("#m-add").textContent = "添加模型";
+        $("#m-edit-hint").style.display = "none";
+      };
+      $$("#models-body [data-edit]").forEach((b) => {
+        b.onclick = () => {
+          const m = models.find((x) => x.id === b.dataset.edit);
+          if (!m) return;
+          editingId = m.id;
+          $("#m-name").value = m.name || "";
+          $("#m-up").value = m.provider_model || "";
+          $("#m-cap").value = m.capability || "chat";
+          $("#m-unit").value = m.unit_price ?? 0;
+          $("#m-in").value = m.input_price ?? 0;
+          $("#m-out").value = m.output_price ?? 0;
+          $("#m-ctx").value = m.context_window ?? 0;
+          $("#m-add").textContent = "保存修改";
+          $("#m-edit-name").textContent = m.name;
+          $("#m-edit-hint").style.display = "";
+          $("#m-name").scrollIntoView({ behavior: "smooth", block: "center" });
+          $("#m-name").focus();
+        };
+      });
+      $("#m-cancel-edit").onclick = resetForm;
       $$("#models-body [data-del]").forEach((b) => {
         b.onclick = async () => {
           if (!confirm("确定删除该模型？")) return;
-          await api("/api/admin/models/" + b.dataset.del, "DELETE");
-          toast("已删除");
-          draw();
+          try {
+            await api("/api/admin/models/" + b.dataset.del, "DELETE");
+            toast("已删除");
+            if (editingId === b.dataset.del) resetForm();
+            draw();
+          } catch (e) { toast(e.message, "err"); }
         };
       });
       $("#m-add").onclick = async () => {
         const name = $("#m-name").value.trim();
         if (!name) { toast("请填写模型名", "err"); return; }
+        const body = {
+          provider_id: p.id, name,
+          provider_model: $("#m-up").value.trim() || name,
+          capability: $("#m-cap").value,
+          unit_price: Number($("#m-unit").value || 0),
+          input_price: Number($("#m-in").value || 0),
+          output_price: Number($("#m-out").value || 0),
+          context_window: Number($("#m-ctx").value || 0),
+        };
         try {
-          await api("/api/admin/models", "POST", {
-            provider_id: p.id, name,
-            provider_model: $("#m-up").value.trim() || name,
-            capability: $("#m-cap").value,
-            unit_price: Number($("#m-unit").value || 0),
-            input_price: Number($("#m-in").value || 0),
-            output_price: Number($("#m-out").value || 0),
-            context_window: Number($("#m-ctx").value || 0),
-          });
-          toast("已添加");
+          if (editingId) {
+            await api("/api/admin/models/" + editingId, "PUT", body);
+            toast("已保存修改");
+          } else {
+            await api("/api/admin/models", "POST", body);
+            toast("已添加");
+          }
+          resetForm();
           draw();
         } catch (e) { toast(e.message, "err"); }
       };
@@ -775,6 +822,16 @@
         const r = await api(`/api/admin/providers/${p.id}/fetch-models`, "POST");
         if (!r.ok) { $("#modal-root #fetched").innerHTML = `<div class="hint-box" style="color:var(--err)">${esc(r.message)}</div>`; return; }
         $("#modal-root #fetched").innerHTML = `<div class="section-title">上游返回 ${r.models.length} 个（点击添加）</div>
+          <div class="form-row" style="margin-top:8px">
+            <div class="field"><span>新添加模型的能力类型</span><select id="fetch-cap">
+              <option value="chat">对话（chat）</option>
+              <option value="image">文生图（image）</option>
+              <option value="video">文生视频（video）</option>
+              <option value="audio">语音（audio）</option>
+              <option value="embedding">向量（embedding）</option>
+            </select></div>
+            <div class="field"><span>单次价（生成类，添加后可在列表编辑）</span><input id="fetch-unit" type="number" step="0.0001" value="0" /></div>
+          </div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
             ${r.models.slice(0, 80).map((m) => `<button class="btn-ghost btn-sm" data-add="${esc(m.id)}">${esc(m.id)}</button>`).join("")}
           </div>`;
@@ -783,6 +840,8 @@
             try {
               await api("/api/admin/models", "POST", {
                 provider_id: p.id, name: b.dataset.add, provider_model: b.dataset.add,
+                capability: $("#modal-root #fetch-cap").value,
+                unit_price: Number($("#modal-root #fetch-unit").value || 0),
               });
               toast("已添加 " + b.dataset.add);
               draw();
