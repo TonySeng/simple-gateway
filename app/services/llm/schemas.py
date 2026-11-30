@@ -35,6 +35,8 @@ class ModelCreate(BaseModel):
     output_price: float = 0.0
     currency: str = "CNY"
     context_window: int = 0
+    capability: str = "chat"          # chat / image / video / audio / embedding
+    unit_price: float = 0.0           # 生成类按次/张计费单价
     is_active: bool = True
 
 
@@ -45,6 +47,8 @@ class ModelUpdate(BaseModel):
     output_price: Optional[float] = None
     currency: Optional[str] = None
     context_window: Optional[int] = None
+    capability: Optional[str] = None
+    unit_price: Optional[float] = None
     is_active: Optional[bool] = None
 
 
@@ -58,6 +62,8 @@ class ModelOut(BaseModel):
     output_price: float
     currency: str
     context_window: int
+    capability: str = "chat"
+    unit_price: float = 0.0
     is_active: bool
     created_at: datetime
 
@@ -75,6 +81,8 @@ def _to_out(m: Model) -> ModelOut:
         output_price=m.output_price,
         currency=m.currency,
         context_window=m.context_window,
+        capability=str(m.capability or "chat"),
+        unit_price=float(m.unit_price or 0.0),
         is_active=m.is_active,
         created_at=m.created_at,
     )

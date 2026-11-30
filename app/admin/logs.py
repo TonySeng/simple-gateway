@@ -84,6 +84,7 @@ def _to_item(r: RequestLog, has_detail: bool) -> LogItem:
         provider_name=r.provider_name,
         provider_type=r.provider_type,
         model=r.model,
+        mode=getattr(r, "mode", "") or "",
         status=r.status,
         http_status=r.http_status,
         latency_ms=r.latency_ms,

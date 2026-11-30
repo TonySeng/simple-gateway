@@ -19,6 +19,14 @@ _COMMON_SETTINGS = [
     {"name": "auth_scheme", "label": "鉴权头前缀", "placeholder": "Bearer"},
 ]
 
+# 生成类接口路径：不同厂商生成端点各异，允许在高级设置里覆盖
+_GENERATION_SETTINGS = [
+    {"name": "image_path", "label": "文生图路径", "placeholder": "images/generations"},
+    {"name": "video_path", "label": "文生视频路径", "placeholder": "videos/generations"},
+    {"name": "video_query_path", "label": "视频任务查询路径（{task_id} 占位）",
+     "placeholder": "videos/{task_id}"},
+]
+
 PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
     ProviderTypeSpec(
         type="openai",
@@ -27,8 +35,9 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
         fields=[
             {"name": "api_key", "label": "API Key（私有化可留空）", "secret": True, "required": False},
         ],
-        setting_fields=_COMMON_SETTINGS,
-        hint="Base URL 请填到 /v1 层级，例如 https://api.openai.com/v1 、https://api.deepseek.com/v1",
+        setting_fields=_COMMON_SETTINGS + _GENERATION_SETTINGS,
+        hint="Base URL 请填到 /v1 层级，例如 https://api.openai.com/v1 、https://api.deepseek.com/v1。"
+             "文生图/文生视频端点默认走 OpenAI 风格路径，可在高级设置覆盖。",
     ),
     ProviderTypeSpec(
         type="anthropic",
@@ -39,8 +48,8 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
         ],
         setting_fields=[
             {"name": "anthropic_version", "label": "anthropic-version", "placeholder": "2023-06-01"},
-        ],
-        hint="Base URL 例如 https://api.anthropic.com/v1",
+        ] + _GENERATION_SETTINGS,
+        hint="Base URL 例如 https://api.anthropic.com/v1。生成类接口仍按 OpenAI 风格出站。",
     ),
     ProviderTypeSpec(
         type="generic",
@@ -49,8 +58,9 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
         fields=[
             {"name": "api_key", "label": "API Key（可留空）", "secret": True, "required": False},
         ],
-        setting_fields=_COMMON_SETTINGS,
-        hint="额外的请求头可写进「高级设置 JSON」：{\"headers\":{\"X-Org\":\"abc\"}}",
+        setting_fields=_COMMON_SETTINGS + _GENERATION_SETTINGS,
+        hint="额外的请求头可写进「高级设置 JSON」：{\"headers\":{\"X-Org\":\"abc\"}}；"
+             "文生图/视频路径也可用高级设置覆盖。",
     ),
     ProviderTypeSpec(
         type="xfyun-cc",
@@ -70,7 +80,7 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
                 "placeholder": "openai",
             },
             {"name": "anthropic_version", "label": "anthropic-version（仅 anthropic 上游）", "placeholder": "2023-06-01"},
-        ],
+        ] + _GENERATION_SETTINGS,
         hint="Base URL 填 https://one.iflytek.com/api/llm/console/chat/v1（含 /v1）。"
              "默认按 OpenAI 兼容（Bearer 鉴权）出站；若你的 讯飞CC 实例仅接受 Anthropic，"
              "可在高级设置把 upstream_protocol 改为 anthropic。两种入站协议（/v1/chat/completions 与 /v1/messages）均支持。",
@@ -127,11 +137,14 @@ register_service(
     ServiceSpec(
         key="llm",
         label="大模型对话",
-        description="统一对接 OpenAI 兼容与 Anthropic 协议的上游模型，对外同时提供 "
-                    "/v1/chat/completions 与 /v1/messages（含 SSE 流式），按模型配置单价计费。",
+        description="统一对接 OpenAI 兼容与 Anthropic 协议的上游模型：对话（/v1/chat/completions、"
+                    "/v1/messages，含 SSE 流式）与生成类（文生图、文生视频、任务查询），按模型配置单价计费。",
         endpoints=[
             {"method": "POST", "path": "/v1/chat/completions", "summary": "OpenAI 兼容对话（支持 stream）"},
             {"method": "POST", "path": "/v1/messages", "summary": "Anthropic 兼容消息（支持 stream）"},
+            {"method": "POST", "path": "/v1/images/generations", "summary": "文生图（capability=image）"},
+            {"method": "POST", "path": "/v1/videos/generations", "summary": "文生视频（capability=video）"},
+            {"method": "GET", "path": "/v1/videos/{task_id}", "summary": "查询视频生成任务"},
             {"method": "GET", "path": "/v1/models", "summary": "可用模型列表"},
         ],
         provider_types=PROVIDER_TYPE_SPECS,

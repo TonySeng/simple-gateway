@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import api_key_auth, get_client_ip
 from app.core.models import ApiKey, Model, Provider
-from app.services.llm import proxy
+from app.services.llm import generation, proxy
 
 router = APIRouter(tags=["LLM"])
 
@@ -30,6 +30,43 @@ async def anthropic_messages(
     key: ApiKey = Depends(api_key_auth("llm")),
 ):
     return await proxy.handle_chat("anthropic", key, request, get_client_ip(request))
+
+
+# ---------- 生成类接口（文生图 / 文生视频 / 任务查询）----------
+# 与 chat 共用 llm 服务的鉴权、配额、并发与日志；模型按 capability 区分。
+
+@router.post("/v1/images/generations", summary="文生图（OpenAI 风格）")
+@router.post("/images/generations", include_in_schema=False)
+async def image_generations(
+    request: Request,
+    key: ApiKey = Depends(api_key_auth("llm")),
+):
+    return await generation.handle_generation(
+        generation.IMAGE_GENERATIONS, key, request, get_client_ip(request)
+    )
+
+
+@router.post("/v1/videos/generations", summary="文生视频（OpenAI 风格）")
+@router.post("/videos/generations", include_in_schema=False)
+async def video_generations(
+    request: Request,
+    key: ApiKey = Depends(api_key_auth("llm")),
+):
+    return await generation.handle_generation(
+        generation.VIDEO_GENERATIONS, key, request, get_client_ip(request)
+    )
+
+
+@router.get("/v1/videos/{task_id}", summary="查询视频生成任务")
+@router.get("/videos/{task_id}", include_in_schema=False)
+async def video_task_query(
+    task_id: str,
+    request: Request,
+    key: ApiKey = Depends(api_key_auth("llm")),
+):
+    return await generation.handle_generation(
+        generation.VIDEO_TASK_QUERY, key, request, get_client_ip(request), task_id=task_id
+    )
 
 
 def _estimate_tokens(body: dict) -> int:
@@ -116,6 +153,7 @@ def list_models(
                 "created": int(m.created_at.timestamp()) if m.created_at else 0,
                 "owned_by": m.provider.name if m.provider else "",
                 "context_window": m.context_window or 0,
+                "capability": str(m.capability or "chat"),
             }
             for m in rows
         ],

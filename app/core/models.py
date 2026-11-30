@@ -94,6 +94,11 @@ class Model(Base):
     output_price: Mapped[float] = mapped_column(Float, default=0.0)  # 每 1K tokens
     currency: Mapped[str] = mapped_column(String(8), default="CNY")
     context_window: Mapped[int] = mapped_column(Integer, default=0)
+    # 能力类型：chat（默认，对话）/ image（文生图）/ video（文生视频）/ audio / embedding。
+    # 存量模型为 NULL/'' 时按 chat 处理，保证向后兼容。
+    capability: Mapped[str] = mapped_column(String(24), default="chat")
+    # 生成类模型按「每次/每张」计费的单价（chat 模型忽略，走 input/output_price）。
+    unit_price: Mapped[float] = mapped_column(Float, default=0.0)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

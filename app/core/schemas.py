@@ -167,6 +167,8 @@ class LogItem(BaseModel):
     provider_name: str = ""
     provider_type: str = ""
     model: str = ""
+    # 能力/模式：chat / image / video / video_task（生成类接口用于区分）
+    mode: str = ""
     status: str
     http_status: Optional[int] = None
     latency_ms: int = 0

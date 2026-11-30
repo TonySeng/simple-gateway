@@ -691,17 +691,19 @@
       const rows = models.map((m) => `<tr>
         <td class="mono">${esc(m.name)}</td>
         <td class="mono small muted">${esc(m.provider_model)}</td>
+        <td>${esc(m.capability || "chat")}</td>
         <td>${esc(m.input_price)}</td>
         <td>${esc(m.output_price)}</td>
+        <td>${esc(m.unit_price)}</td>
         <td>${num(m.context_window)}</td>
         <td><button class="btn-danger btn-sm" data-del="${esc(m.id)}">删除</button></td>
-      </tr>`).join("") || '<tr><td colspan="6" class="muted small">还没有模型，先拉取或手动添加</td></tr>';
+      </tr>`).join("") || '<tr><td colspan="8" class="muted small">还没有模型，先拉取或手动添加</td></tr>';
 
       $("#models-body").innerHTML = `
-        <div class="hint-box">对外暴露的模型名 → 上游真实模型 ID，并配置每 1K tokens 单价用于计费。</div>
+        <div class="hint-box">对外暴露的模型名 → 上游真实模型 ID。对话模型按每 1K tokens 单价计费；文生图/文生视频按「每次/每张」单价计费。</div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>模型名</th><th>上游 ID</th><th>输入价</th><th>输出价</th><th>上下文</th><th></th></tr></thead>
+            <thead><tr><th>模型名</th><th>上游 ID</th><th>能力</th><th>输入价</th><th>输出价</th><th>单次价</th><th>上下文</th><th></th></tr></thead>
             <tbody>${rows}</tbody>
           </table>
         </div>
@@ -711,8 +713,18 @@
           <div class="field"><span>上游模型 ID</span><input id="m-up" placeholder="留空同模型名" /></div>
         </div>
         <div class="form-row">
-          <div class="field"><span>输入价 / 1K</span><input id="m-in" type="number" step="0.0001" value="0" /></div>
-          <div class="field"><span>输出价 / 1K</span><input id="m-out" type="number" step="0.0001" value="0" /></div>
+          <div class="field"><span>能力类型</span><select id="m-cap">
+            <option value="chat">对话（chat）</option>
+            <option value="image">文生图（image）</option>
+            <option value="video">文生视频（video）</option>
+            <option value="audio">语音（audio）</option>
+            <option value="embedding">向量（embedding）</option>
+          </select></div>
+          <div class="field"><span>单次价（生成类 / 每张-每次）</span><input id="m-unit" type="number" step="0.0001" value="0" /></div>
+        </div>
+        <div class="form-row">
+          <div class="field"><span>输入价 / 1K（对话）</span><input id="m-in" type="number" step="0.0001" value="0" /></div>
+          <div class="field"><span>输出价 / 1K（对话）</span><input id="m-out" type="number" step="0.0001" value="0" /></div>
         </div>
         <div class="form-row">
           <div class="field"><span>上下文长度</span><input id="m-ctx" type="number" value="0" /></div>
@@ -735,6 +747,8 @@
           await api("/api/admin/models", "POST", {
             provider_id: p.id, name,
             provider_model: $("#m-up").value.trim() || name,
+            capability: $("#m-cap").value,
+            unit_price: Number($("#m-unit").value || 0),
             input_price: Number($("#m-in").value || 0),
             output_price: Number($("#m-out").value || 0),
             context_window: Number($("#m-ctx").value || 0),

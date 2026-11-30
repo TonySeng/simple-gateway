@@ -14,6 +14,8 @@
                        │        │                                  PaddleOCR / 通用 HTTP           │
                        │        ├── LLM 服务   /v1/chat/completions                        │
                        │        │              /v1/messages           ──▶ OpenAI 兼容 / Anthropic │
+                       │        │              /v1/images/generations                       │
+                       │        │              /v1/videos/generations ──▶ 文生图 / 文生视频       │
                        │        └── 未来服务    /v1/...               ──▶ 任意上游                 │
                        │                                                                          │
                        │   统一存储：providers · models · api_keys · request_logs                 │
@@ -45,7 +47,15 @@
 
 - 入站同时兼容 **OpenAI**（`/v1/chat/completions`）与 **Anthropic**（`/v1/messages`），支持 SSE 流式。
 - 出站自动做协议转换：OpenAI 入 → Anthropic 上游、Anthropic 入 → OpenAI 上游均可。
-- 模型管理：对外模型名 → 上游真实模型 ID，按 1K tokens 配置输入/输出单价，自动计费。
+- **生成类接口**（OpenAI 风格，原样透传上游 JSON）：
+  - `POST /v1/images/generations` 文生图
+  - `POST /v1/videos/generations` 文生视频
+  - `GET /v1/videos/{task_id}` 查询视频生成任务（query 参数带 `model`）
+  - 各能力路由到 `capability` 匹配的模型（chat / image / video），互不串用；存量模型默认 chat。
+  - 生成类按 `unit_price`（每张/每次）计费；上游路径可在厂商高级设置里覆盖
+    （`image_path` / `video_path` / `video_query_path`，`{task_id}` 为占位符）。
+- 模型管理：对外模型名 → 上游真实模型 ID；对话模型按 1K tokens 配置输入/输出单价，
+  生成模型按次/张配置 `unit_price`，自动计费。
 
 ## 目录结构
 

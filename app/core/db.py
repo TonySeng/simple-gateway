@@ -71,6 +71,12 @@ def ensure_extra_columns() -> None:
             # 上游超时（秒）；NULL = 使用全局默认
             ("timeout_s", "FLOAT"),
         ],
+        "models": [
+            # 模型能力类型（chat/image/video/audio/embedding）；存量按 chat 处理
+            ("capability", "VARCHAR(24) DEFAULT 'chat'"),
+            # 生成类按次/张计费单价
+            ("unit_price", "FLOAT DEFAULT 0"),
+        ],
         "safety_libraries": [
             # 内置词库标记：内置项与自建项一样可编辑，仅用于来源识别与恢复出厂
             ("is_builtin", "BOOLEAN DEFAULT FALSE"),
