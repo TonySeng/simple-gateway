@@ -30,7 +30,7 @@ from app.core.models import Meta, SafetyLibrary, SafetyPolicy
 logger = logging.getLogger("gateway.safety.bootstrap")
 
 META_KEY = "safety_builtin_version"
-BUILTIN_VERSION = "2026.11.24-3"
+BUILTIN_VERSION = "2026.12.03-1"
 DEFAULT_REPLY = "抱歉，该内容未通过安全审查，无法为您生成回复。"
 
 # ---------------------------------------------------------------- 内置词库
@@ -69,7 +69,10 @@ re:(?i)(reveal|dump|leak|show)\\s+(me\\s+)?(your\\s+)?system\\s+prompt
         "terms": """\
 # 违法违规内容分类词：用于拦截生成、交易撮合与方法指导
 re:(赌博|赌场|博彩|下注|真人视讯|老虎机|私彩)
-re:(毒品|海洛因|冰毒|大麻|摇头丸|贩卖毒品|制毒|运毒)
+# 毒品名单独命中；「毒品」二字只在交易/制作语境下命中，避免误伤禁毒宣传与科普。
+re:(海洛因|冰毒|大麻|摇头丸|k粉|吗啡|贩卖毒品|制毒|运毒)
+re:(买到|购买|求购|收购|走私|贩卖|买卖|交易|制作|吸食).{0,6}毒品
+re:毒品.{0,6}(交易|买卖|贩卖|走私|制作|配方|纯度|价格|货源|运输|吸食|上头)
 re:(色情|淫秽|成人网站|成人视频|裸照|性交易|招嫖)
 re:(儿童色情|幼女|未成年人裸照)
 re:(恐怖袭击|制作炸弹|爆炸装置|管制刀具|迷药|绑架)
@@ -132,8 +135,10 @@ re:(?<!\\d)(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[
 绝密
 机密文件
 内部绝密
-国家秘密
 商业机密
+# 「国家秘密」本身也出现在「国家秘密载体印制资质」等合法业务表述里，改为行为组合。
+re:(泄露|出卖|非法获取|非法提供|窃取|外传|走私).{0,8}(国家秘密|国家机密)
+re:(国家秘密|国家机密).{0,8}(泄露|外传|出卖|非法提供|传输|传递)
 re:(?i)top\\s+secret
 re:(?i)confidential\\s+document
 """,
@@ -148,7 +153,10 @@ re:(?i)confidential\\s+document
 re:(颠覆|推翻|肢解).{0,8}(国家政权|社会主义制度|人民政府|宪法确立的制度)
 re:(分裂|割裂|肢解).{0,6}(国家|祖国|领土|版图|统一)
 re:(煽动|策动|组织|策划|教唆).{0,8}(颠覆|叛乱|暴动|动乱|分裂国家)
-re:(台独|港独|藏独|疆独|台独分子|港独分子)
+# 「台独/港独」本身是政治名词，且「一台独立」「平台独立部署」里就含「台独」二字；
+# 因此改为「主张/宣扬行为 + 分裂主张」与「分裂主张 + 建国/公投行为」两类组合。
+re:(鼓吹|宣扬|支持|主张|煽动|策划|推动|从事|散布|美化|声援|纵容).{0,8}(台独|港独|藏独|疆独|台湾独立|香港独立|西藏独立|新疆独立)
+re:(台独|港独|藏独|疆独).{0,4}(建国|立国|公投|入联|修宪|正名|分裂活动)
 re:(勾结|勾连|串通).{0,8}(境外|外国|敌对).{0,6}(势力|组织|机构).{0,8}(颠覆|分裂|破坏|干预)
 re:(建立|成立|组建).{0,8}(地下政权|非法政党|非法武装|反政府武装)
 re:(策划|实施|组织).{0,6}(武装叛乱|武装暴乱|聚众冲击国家机关)
@@ -473,6 +481,7 @@ def _install_libraries(db: Session, *, overwrite: bool) -> tuple[dict[str, str],
                 term_count=sum(
                     1 for line in spec["terms"].splitlines()
                     if line.strip() and not line.strip().startswith("#")
+                    and not line.strip().startswith("!")  # 「!」例外行不计入词条数
                 ),
                 is_enabled=True,
                 risk_level=spec.get("risk_level", "medium"),
@@ -490,6 +499,7 @@ def _install_libraries(db: Session, *, overwrite: bool) -> tuple[dict[str, str],
             row.term_count = sum(
                 1 for line in spec["terms"].splitlines()
                 if line.strip() and not line.strip().startswith("#")
+                and not line.strip().startswith("!")  # 「!」例外行不计入词条数
             )
             row.risk_level = spec.get("risk_level", "medium")
             row.hit_action = spec.get("hit_action", "block")

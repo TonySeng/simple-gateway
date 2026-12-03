@@ -115,16 +115,27 @@ def _unique_name(name: str, taken: set[str]) -> str:
 
 
 def _validate_terms(terms: str) -> int:
-    """校验词库内容，返回有效词条数。正则写错直接拒绝保存。"""
+    """校验词库内容，返回有效词条数（不含 ``!`` 开头的例外行）。
+
+    ``#`` 注释与空行忽略；``re:`` 正则（含 ``!re:`` 例外正则）写错直接拒绝保存。
+    """
     lines = _term_lines(terms)
     if len(lines) > MAX_TERMS:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             detail=f"单个词库最多 {MAX_TERMS} 条词，当前 {len(lines)} 条",
         )
+    count = 0
     for i, line in enumerate(lines, start=1):
-        if line[:3].lower() == "re:":
-            pattern = line[3:].strip()
+        is_exception = line.startswith(safety.EXCEPTION_PREFIX)
+        body = line[len(safety.EXCEPTION_PREFIX):].strip() if is_exception else line
+        if not body:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                detail=f"第 {i} 条只有例外前缀「{safety.EXCEPTION_PREFIX}」没有内容",
+            )
+        if body[:3].lower() == "re:":
+            pattern = body[3:].strip()
             if not pattern:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
@@ -142,7 +153,9 @@ def _validate_terms(terms: str) -> int:
                     status.HTTP_400_BAD_REQUEST,
                     detail=f"第 {i} 条正则无效：{e}",
                 ) from e
-    return len(lines)
+        if not is_exception:
+            count += 1
+    return count
 
 
 def _to_library(lib: SafetyLibrary) -> SafetyLibraryRead:
@@ -440,20 +453,22 @@ def import_libraries(
             merged = (merged + "\n" if merged else "") + "\n".join(added)
             target.terms = merged
             target.term_count = _validate_terms(merged)
+            added_terms = [t for t in added if not t.startswith(safety.EXCEPTION_PREFIX)]
             result.merged += 1
-            result.terms_added += len(added)
+            result.terms_added += len(added_terms)
+            extra = f"，例外 {len(added) - len(added_terms)} 条" if len(added) > len(added_terms) else ""
             result.items.append(SafetyLibraryImportOutcome(
                 name=target.name, action="merged", term_count=target.term_count,
-                added=len(added),
-                reason=f"追加 {len(added)} 条（已去重）；已有词条与风险/动作保持不变",
+                added=len(added_terms),
+                reason=f"追加 {len(added_terms)} 条{extra}（已去重）；已有词条与风险/动作保持不变",
             ))
             continue
 
         if target is not None and mode == "overwrite":
             # 报告真实差异：overwrite 是「文件即最终结果」，文件里没有的词条会被删掉，
             # 若把替换后的总数当新增上报，用户会误以为只是追加。
-            old_terms = set(_term_lines(target.terms))
-            new_terms = set(_term_lines(terms))
+            old_terms = {t for t in _term_lines(target.terms) if not t.startswith(safety.EXCEPTION_PREFIX)}
+            new_terms = {t for t in _term_lines(terms) if not t.startswith(safety.EXCEPTION_PREFIX)}
             added_n = len(new_terms - old_terms)
             removed_n = len(old_terms - new_terms)
             target.terms = terms
@@ -836,6 +851,14 @@ def test_review(
                 "risk_level": m.get("risk_level", ""),
             }
             for m in r.matched
+        ],
+        suppressed=[
+            {
+                "term": m.get("term", ""),
+                "library": m.get("library", ""),
+                "risk_level": m.get("risk_level", ""),
+            }
+            for m in r.suppressed
         ],
         policy_name=policy.name,
         detail=r.detail,

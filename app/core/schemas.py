@@ -450,6 +450,8 @@ class SafetyTestMatch(BaseModel):
 class SafetyTestResult(BaseModel):
     blocked: bool
     matched: list[SafetyTestMatch] = []
+    # 命中了词条、但被词库里「!例外」放过的项；用于排查误伤，不参与处置
+    suppressed: list[SafetyTestMatch] = []
     policy_name: str = ""
     detail: str = ""
     truncated: bool = False

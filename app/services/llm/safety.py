@@ -11,7 +11,8 @@
 设计要点
 --------
 * 审查只做确定性的文本匹配，不调用外部模型，避免把可用性绑到第三方。
-* 词库以多行文本存储，``re:`` 前缀表示正则；``#`` 开头为注释。
+* 词库以多行文本存储，``re:`` 前缀表示正则；``#`` 开头为注释；``!`` 开头为
+  例外（白名单）——命中位置附近若出现该例外短语，则忽略这次命中，用于压制子串误伤。
 * 默认回复走正常 200 响应，不返回 403：调用方无需为「被审查」写额外异常分支。
 * 输出审查在流式场景必须整段缓冲，否则已经发出去的 token 无法撤回。
 """
@@ -66,6 +67,14 @@ _CACHE_TTL_S = 5.0
 _MAX_REGEX_LEN = 500
 _term_cache: dict[str, tuple[float, list["CompiledTerm"], list[str]]] = {}
 
+# 词库里的行前缀约定：
+#   ``#`` 开头 → 注释（不参与匹配，也不计入词条数）
+#   ``re:``    → 正则词条
+#   ``!``      → 例外（白名单）：该库任一「!」行命中命中位置附近的上下文时，忽略这次命中。
+#   ``!re:``   → 正则例外
+#   ``re:!`` 不被支持：``!`` 必须在行首，避免和正则里的 ``!`` 语义混淆。
+EXCEPTION_PREFIX = "!"
+
 _ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
 _WS = re.compile(r"\s+")
 # 拆字绕过时可能插入的「轻分隔符」：空白、点、短横、下划线、间隔号、零宽字符。
@@ -80,6 +89,9 @@ class CompiledTerm:
     pattern: re.Pattern | None = None
     risk_level: str = "medium"
     hit_action: str = ACTION_BLOCK
+    # 本词库的例外（白名单）正则：命中位置附近若匹配到例外，则该次命中被忽略。
+    # 用于「台独」命中「一台独立服务器」这类子串误伤，详见 _scan_spans。
+    exceptions: tuple[re.Pattern, ...] = ()
 
 
 @dataclass
@@ -94,6 +106,8 @@ class ReviewResult:
     risk_level: str = ""
     # 命中词条（含正则与动作），供调用方做脱敏
     hit_terms: list["CompiledTerm"] = field(default_factory=list)
+    # 命中了词条、但因「例外（白名单）」被忽略的项；仅供后台试审查时排查误伤
+    suppressed: list[dict[str, str]] = field(default_factory=list)
     # 脱敏后的文本（仅 action=sanitize 且调用方提供原文时填充，按 texts 顺序）
     sanitized: list[str] = field(default_factory=list)
 
@@ -187,17 +201,57 @@ def _obfuscation_pattern(term: str) -> re.Pattern | None:
         return None
 
 
+def _split_library_lines(terms: str) -> tuple[list[str], list[str]]:
+    """把词库文本拆成（普通词条行, 例外行）。
+
+    例外行以 ``!`` 开头，其余语义与普通词条一致（``!re:`` 为正则）。
+    """
+    normal: list[str] = []
+    exception: list[str] = []
+    for raw in (terms or "").lstrip("\ufeff").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith(EXCEPTION_PREFIX):
+            body = line[len(EXCEPTION_PREFIX):].strip()
+            if body:
+                exception.append(body)
+            continue
+        normal.append(line)
+    return normal, exception
+
+
+def _compile_exceptions(name: str, lines: list[str], policy: SafetyPolicy) -> tuple[re.Pattern, ...]:
+    flags = 0 if policy.case_sensitive else re.IGNORECASE
+    out: list[re.Pattern] = []
+    for body in lines:
+        if body[:3].lower() == "re:":
+            pattern_text = body[3:].strip()
+            if not pattern_text or len(pattern_text) > _MAX_REGEX_LEN:
+                continue
+            try:
+                out.append(re.compile(pattern_text, flags))
+            except re.error as e:
+                logger.warning("词库 %s 的例外正则无效，已跳过：%s（%s）", name, pattern_text, e)
+            continue
+        literal = _normalize(body, policy)
+        if not literal:
+            continue
+        # 例外按字面量处理（不做拆字展开）：例外是「精确的善意上下文」，越严格越好。
+        out.append(re.compile(re.escape(literal), flags))
+    return tuple(out)
+
+
 def _compile_library(name: str, terms: str, policy: SafetyPolicy, lib: SafetyLibrary) -> list[CompiledTerm]:
     risk = (getattr(lib, "risk_level", "") or "medium").lower()
     action = (getattr(lib, "hit_action", "") or ACTION_BLOCK).lower()
     if action not in _ACTION_RANK:
         action = ACTION_BLOCK
     aggressive = bool(getattr(policy, "aggressive_normalize", False))
+    normal, exception_lines = _split_library_lines(terms)
+    exceptions = _compile_exceptions(name, exception_lines, policy)
     out: list[CompiledTerm] = []
-    for raw in (terms or "").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
+    for line in normal:
         if line[:3].lower() == "re:":
             pattern_text = line[3:].strip()
             if not pattern_text:
@@ -207,7 +261,9 @@ def _compile_library(name: str, terms: str, policy: SafetyPolicy, lib: SafetyLib
                 continue
             flags = 0 if policy.case_sensitive else re.IGNORECASE
             try:
-                out.append(CompiledTerm(line, name, re.compile(pattern_text, flags), risk, action))
+                out.append(
+                    CompiledTerm(line, name, re.compile(pattern_text, flags), risk, action, exceptions)
+                )
             except re.error as e:
                 # 坏正则不能拖垮整条规则；后台保存时会先校验，这里只兜底。
                 logger.warning("词库 %s 的正则无效，已跳过：%s（%s）", name, pattern_text, e)
@@ -217,7 +273,7 @@ def _compile_library(name: str, terms: str, policy: SafetyPolicy, lib: SafetyLib
             continue
         # 拆字识别：开启深度归一化时，为词条额外编译「字间可插分隔符」的正则
         pat = _obfuscation_pattern(term) if aggressive else None
-        out.append(CompiledTerm(term, name, pat, risk, action))
+        out.append(CompiledTerm(term, name, pat, risk, action, exceptions))
     return out
 
 
@@ -256,16 +312,62 @@ def _normalize(text: str, policy: SafetyPolicy) -> str:
     return s
 
 
-def _match_one(text: str, term: CompiledTerm, policy: SafetyPolicy, compact: str = "") -> bool:
+# 例外判定的上下文窗口：命中位置前后各取这么多字符，在其中查找例外短语。
+# 取 12 是因为中文复合词/搭配通常不超过 6 字，过大的窗口会让例外吞掉真实违规。
+_EXCUSE_WINDOW = 12
+
+
+def _scan_spans(text: str, term: CompiledTerm, policy: SafetyPolicy) -> list[tuple[int, int]]:
+    """返回词条在文本中的所有命中区间。"""
     if term.pattern is not None:
-        return term.pattern.search(text) is not None or (
-            bool(compact) and term.pattern.search(compact) is not None
-        )
+        return [(m.start(), m.end()) for m in term.pattern.finditer(text)]
     if policy.match_mode == "word" and re.fullmatch(r"[A-Za-z0-9_\-]+", term.term):
         # 拉丁词按词边界匹配，避免 "kill" 命中 "skill"；中文仍按子串。
         pat = r"(?<![A-Za-z0-9_])" + re.escape(term.term) + r"(?![A-Za-z0-9_])"
-        return re.search(pat, text) is not None
-    return term.term in text
+        return [(m.start(), m.end()) for m in re.finditer(pat, text)]
+    spans: list[tuple[int, int]] = []
+    start = text.find(term.term)
+    while start >= 0:
+        spans.append((start, start + len(term.term)))
+        start = text.find(term.term, start + 1)
+    return spans
+
+
+def _excused(text: str, span: tuple[int, int], term: CompiledTerm) -> bool:
+    """该次命中是否落在例外（白名单）上下文里。
+
+    例：词库有 ``台独``，同时有一条例外 ``!re:(一台|平台|阳台|舞台|柜台)独立``，
+    则「我需要一台独立的服务器」中的 ``台独`` 命中会被忽略。
+    """
+    if not term.exceptions:
+        return False
+    start, end = span
+    window = text[max(0, start - _EXCUSE_WINDOW): end + _EXCUSE_WINDOW]
+    return any(p.search(window) for p in term.exceptions)
+
+
+def _match_state(text: str, term: CompiledTerm, policy: SafetyPolicy, compact: str = "") -> tuple[bool, bool]:
+    """返回 ``(是否真实命中, 是否有命中被例外放过)``。
+
+    同一词条可能在文本里出现多次：一处被例外放过、另一处真实命中时，两个标志都会为真，
+    这样后台试审查既能正确拦截，也能解释「为什么这个词有时被放过」。
+    """
+    hit = False
+    excused = False
+    for source in (text, compact):
+        if not source:
+            continue
+        for span in _scan_spans(source, term, policy):
+            if _excused(source, span, term):
+                excused = True
+            else:
+                hit = True
+    return hit, excused
+
+
+def _match_one(text: str, term: CompiledTerm, policy: SafetyPolicy, compact: str = "") -> bool:
+    hit, _ = _match_state(text, term, policy, compact)
+    return hit
 
 
 def _build_detail(matched: list[dict[str, str]], threshold: int) -> str:
@@ -306,26 +408,35 @@ def review_texts(
 
     compiled, _lib_names = _load_terms(db, policy)
     matched: list[dict[str, str]] = []
+    suppressed: list[dict[str, str]] = []
     seen: set[str] = set()
     hit_terms: list[CompiledTerm] = []
     for term in compiled:
-        if _match_one(normalized, term, policy, compact):
-            if term.term in seen:
-                continue
-            seen.add(term.term)
-            hit_terms.append(term)
-            matched.append({
+        hit, excused = _match_state(normalized, term, policy, compact)
+        if excused:
+            suppressed.append({
                 "term": term.term,
                 "library": term.library,
                 "risk_level": term.risk_level,
                 "action": term.hit_action,
             })
+        if not hit or term.term in seen:
+            continue
+        seen.add(term.term)
+        hit_terms.append(term)
+        matched.append({
+            "term": term.term,
+            "library": term.library,
+            "risk_level": term.risk_level,
+            "action": term.hit_action,
+        })
 
     threshold = max(1, int(policy.threshold or 1))
     # 达到阈值才生效；未达阈值视为通过（避免「命中 1 个但要求 ≥2」时误处置）
     if len(matched) < threshold:
         return ReviewResult(
             matched=matched,
+            suppressed=suppressed,
             excerpt=clipped[:2000],
             truncated=truncated,
         )
@@ -336,6 +447,7 @@ def review_texts(
     result = ReviewResult(
         blocked=blocked,
         matched=matched,
+        suppressed=suppressed,
         excerpt=clipped[:2000],
         truncated=truncated,
         detail=_build_detail(matched, threshold) if action != ACTION_PASS else "",

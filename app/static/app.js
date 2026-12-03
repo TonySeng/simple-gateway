@@ -1716,9 +1716,18 @@
         out.textContent = "审查中…";
         try {
           const r = await api("/api/admin/safety/test", "POST", { text, policy_id, direction });
-          out.innerHTML = r.blocked
-            ? `<span style="color:var(--err)">命中，将拦截：</span>${(r.matched || []).map((m) => `<span class="tag err">${esc(m.term)}</span>`).join(" ")} <span class="muted">${esc(r.detail || "")}</span>`
-            : '<span style="color:var(--ok)">未命中，将放行</span>';
+          const sup = r.suppressed || [];
+          const supHtml = sup.length
+            ? `<span class="muted" style="display:block;margin-top:4px">例外放过 ${num(sup.length)} 项：${sup.map((m) => `<span class="tag">${esc(m.term)}</span>`).join(" ")}</span>`
+            : "";
+          const hitHtml = (r.matched || []).map((m) => `<span class="tag err">${esc(m.term)}</span>`).join(" ");
+          out.innerHTML = (
+            r.blocked
+              ? `<span style="color:var(--err)">命中，将拦截：</span>${hitHtml} <span class="muted">${esc(r.detail || "")}</span>`
+              : r.action && r.action !== "pass"
+                ? `<span>命中，动作：<b>${esc(r.action)}</b>：</span>${hitHtml} <span class="muted">${esc(r.detail || "")}</span>`
+                : '<span style="color:var(--ok)">未命中，将放行</span>'
+          ) + supHtml;
         } catch (e) { out.textContent = e.message; }
       };
       $("#test-run").onclick = run;
@@ -1882,8 +1891,9 @@
         <div class="field"><span>名称</span><input name="name" value="${esc(lib ? lib.name : "")}" placeholder="如 通用违规词 / 某业务专有词" /></div>
         <div class="field"><span>说明</span><input name="description" value="${esc(lib ? lib.description || "" : "")}" placeholder="用途或维护人（可选）" /></div>
         <div class="field"><span>词条（一行一个）</span>
-          <textarea name="terms" rows="14" spellcheck="false" placeholder="普通词：直接写&#10;正则：re:你的表达式&#10;注释：# 这行会被忽略">${esc(lib ? lib.terms || "" : "")}</textarea>
+          <textarea name="terms" rows="14" spellcheck="false" placeholder="普通词：直接写&#10;正则：re:你的表达式&#10;例外：!短语 或 !re:正则（命中位置附近出现时忽略该次命中）&#10;注释：# 这行会被忽略">${esc(lib ? lib.terms || "" : "")}</textarea>
         </div>
+        <div class="hint-box small" id="terms-warn" style="display:none"></div>
         <label class="inline"><input type="checkbox" name="is_enabled" ${!lib || lib.is_enabled ? "checked" : ""} /> 启用该词库</label>
         <div class="form-row">
           <div class="field"><span>风险等级</span>
@@ -1903,6 +1913,7 @@
         <div class="hint-box small">一条规则引用多个词库时按最严动作汇总：拦截 &gt; 脱敏 &gt; 复核。涉未成年色情等零容忍词库应保持「拦截」。</div>
         ${lib && lib.is_builtin ? '<div class="hint-box small">这是内置词库，可直接修改并长期保留；需要还原时到页面顶部点「恢复出厂」。</div>' : ""}
         <div class="hint-box small">词条会做全半角/大小写/零宽字符归一化；正则只作用于归一化后的文本，保存前会校验语法。</div>
+        <div class="hint-box small">「<b>!</b>」开头的行是例外（白名单）：命中位置前后 12 字内出现该短语就忽略这次命中，只作用于本词库。例：写词条 <code>台独</code> 再写例外 <code>!re:(一台|平台|阳台|舞台)独立</code>，即可放行「一台独立的服务器」。</div>
       </div>
       <div class="modal-foot">
         <button class="btn-ghost" id="cancel">取消</button>
@@ -1910,6 +1921,20 @@
       </div>`, true);
     $("#modal-root #x").onclick = closeModal;
     $("#modal-root #cancel").onclick = closeModal;
+    // 两字裸中文词最容易在复合词里误命中（如「台独」命中「一台独立」），保存前提示。
+    const termsBox = $("#modal-root textarea[name='terms']");
+    const warnBox = $("#modal-root #terms-warn");
+    const refreshTermWarn = () => {
+      const bare = (termsBox.value || "").split("\n").map((s) => s.trim()).filter((s) =>
+        s && !s.startsWith("#") && !s.startsWith("!") && !s.toLowerCase().startsWith("re:")
+        && /^[\u4e00-\u9fa5]{2}$/.test(s)
+      );
+      if (!bare.length) { warnBox.style.display = "none"; return; }
+      warnBox.style.display = "";
+      warnBox.innerHTML = `⚠ 检测到 ${bare.length} 条两字裸词（${bare.slice(0, 6).map((s) => esc(s)).join("、")}${bare.length > 6 ? "…" : ""}），容易命中「一台独立」这类复合词子串。建议改成 re: 行为组合，或增加 ! 例外行。`;
+    };
+    termsBox.oninput = refreshTermWarn;
+    refreshTermWarn();
     $("#modal-root #save").onclick = async () => {
       const root = $("#modal-root");
       const val = (n) => root.querySelector(`[name="${n}"]`).value;
