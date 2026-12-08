@@ -31,7 +31,7 @@ function withProvider(payload) {
 }
 
 async function synthesizeJson(text) {
-  return requestJson(`${BASE_URL}/v1/tts/synthesize`, {
+  return requestJson(`${BASE_URL}/v1/audio/speech`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(withProvider({ text, aue: "raw" })),
@@ -39,7 +39,7 @@ async function synthesizeJson(text) {
 }
 
 async function synthesizeBinary(text, outFile) {
-  const res = await fetch(`${BASE_URL}/v1/tts/synthesize`, {
+  const res = await fetch(`${BASE_URL}/v1/audio/speech`, {
     method: "POST",
     headers: { ...HEADERS, "Content-Type": "application/json" },
     body: JSON.stringify(withProvider({ text, aue: "lame", response_format: "binary" })),
@@ -53,7 +53,7 @@ async function synthesizeBinary(text, outFile) {
 async function listVoices() {
   const q = new URLSearchParams({ page_size: "10" });
   if (PROVIDER) q.set("provider", PROVIDER);
-  return requestJson(`${BASE_URL}/v1/tts/voices?${q}`);
+  return requestJson(`${BASE_URL}/v1/audio/voices?${q}`);
 }
 
 async function main() {

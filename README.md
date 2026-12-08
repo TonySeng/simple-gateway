@@ -213,19 +213,23 @@ curl -X POST http://localhost:8020/v1/ocr/recognize/file \
 
 ### ASR（录音文件转写 / 语音听写 / Coze）
 
-```bash
-# 网关内轮询到完成后返回全文（默认 wait=true）
-curl -X POST http://localhost:8020/v1/asr/transcribe \
-  -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
-  -d '{"audio_base64":"<BASE64_WAV>","language":"cn","wait":true,"poll_interval":2,"timeout":120}'
+对外路径默认采用 **Coze 官方风格**（`/v1/audio/transcriptions`、`/v1/audio/speech`、
+`/v1/audio/voices`），Coze 风格客户端可直接对接；旧路径 `/v1/asr/*`、`/v1/tts/*` 全部保留兼容。
+鉴权仍为网关 Key，厂商凭证在后台配置，路径风格不影响计费与日志。
 
-# 文件直传
-curl -X POST http://localhost:8020/v1/asr/transcribe/file \
+```bash
+# 文件直传（Coze 风格，multipart；网关内轮询到完成，默认 wait=true）
+curl -X POST http://localhost:8020/v1/audio/transcriptions \
   -H "Authorization: Bearer $SG_KEY" \
   -F "file=@meeting.wav" -F "language=cn"
 
+# JSON base64（Coze 风格）
+curl -X POST http://localhost:8020/v1/audio/transcriptions/json \
+  -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
+  -d '{"audio_base64":"<BASE64_WAV>","language":"cn","wait":true,"poll_interval":2,"timeout":120}'
+
 # 指定讯飞语音听写（60 秒内短音频，WebSocket 一次性会话）
-curl -X POST http://localhost:8020/v1/asr/transcribe/file \
+curl -X POST http://localhost:8020/v1/audio/transcriptions \
   -H "Authorization: Bearer $SG_KEY" \
   -F "file=@short.wav" -F "provider=iflytek_dictation"
 
@@ -250,15 +254,24 @@ curl -X POST http://localhost:8020/v1/asr/result \
 ### TTS（在线语音合成）
 
 ```bash
-# 返回 base64 JSON
-curl -X POST http://localhost:8020/v1/tts/synthesize \
+# 返回 base64 JSON（Coze 风格路径；text 与 input 等价）
+curl -X POST http://localhost:8020/v1/audio/speech \
   -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
   -d '{"text":"你好，欢迎使用语音合成","voice":"xiaoyan","aue":"raw"}'
 
+# Coze 原生字段：response_format=mp3/wav/pcm 时自动按二进制返回音频
+curl -X POST http://localhost:8020/v1/audio/speech \
+  -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
+  -d '{"input":"你好","voice_id":"7426720361733046281","response_format":"mp3"}' -o out.mp3
+
 # 直接返回音频字节（lame = mp3，自动带 sfl=1）
-curl -X POST http://localhost:8020/v1/tts/synthesize \
+curl -X POST http://localhost:8020/v1/audio/speech \
   -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
   -d '{"text":"你好","response_format":"binary","aue":"lame"}' -o out.mp3
+
+# 查询音色列表（Coze 风格）
+curl "http://localhost:8020/v1/audio/voices?model_type=big&page_size=50" \
+  -H "Authorization: Bearer $SG_KEY"
 ```
 
 ```json
@@ -289,28 +302,32 @@ curl -X POST http://localhost:8020/v1/tts/synthesize \
 | `audio_format` | `mp3` | 编码：`wav` / `pcm` / `mp3` / `ogg_opus` |
 | `max_chunks` | `20` | 长文本最多切分段数 |
 
-**请求参数映射**（对现有调用方式向后兼容，无需改 ASR/TTS 路径）：
+**请求参数映射**（对外默认走 Coze 路径，旧路径同时兼容）：
 
-- ASR：沿用 `/v1/asr/transcribe` 与 `/v1/asr/transcribe/file`，只上传音频。Coze 是同步识别，
-  网关在提交时即完成识别并生成 `coze-` 前缀的 `order_id`；`wait=false` 与按 `order_id` 查询照常可用，
-  结果仅在进程内短期缓存。`language` 在 Coze 文件识别接口中不支持，会被忽略。
-- TTS：沿用 `/v1/tts/synthesize`。`voice_id` 覆盖 `voice`/`vcn`；`audio_format` 或旧 `aue`
+- ASR：`POST /v1/audio/transcriptions`（multipart 文件上传）或
+  `POST /v1/audio/transcriptions/json`（JSON base64/URL），旧路径 `/v1/asr/transcribe*` 照常可用。
+  只上传音频即可。Coze 是同步识别，网关在提交时即完成识别并生成 `coze-` 前缀的 `order_id`；
+  `wait=false` 与按 `/v1/asr/result` + `order_id` 查询照常可用，结果仅在进程内短期缓存。
+  `language` 在 Coze 文件识别接口中不支持，会被忽略。
+- TTS：`POST /v1/audio/speech`（旧路径 `/v1/tts/synthesize` 兼容）。`input` 与 `text` 等价；
+  `response_format` 填 Coze 编码值（`mp3`/`wav`/`pcm`）时自动按二进制返回，填 `json`/`binary`
+  则为网关原生语义。`voice_id` 覆盖 `voice`/`vcn`；`audio_format` 或旧 `aue`
   （`raw→pcm`、`lame→mp3`、`opus→ogg_opus`）映射为 Coze 的 `response_format`；
   新增可选字段 `speed_ratio`、`sample_rate`、`loudness_rate`、`emotion`、`emotion_scale`、
   `context_texts` 原样透传。文本超过 1024 字节自动按语义切段、音频拼接后返回。
-- 音色列表：`GET /v1/tts/voices`，支持 `provider`、`model_type`、`voice_state`、
-  `filter_system_voice`、`page_num`、`page_size`、`with_raw`；不支持该能力的厂商会被自动跳过。
+- 音色列表：`GET /v1/audio/voices`（旧路径 `/v1/tts/voices` 兼容），支持 `provider`、
+  `model_type`、`voice_state`、`filter_system_voice`、`page_num`、`page_size`、`with_raw`；
+  不支持该能力的厂商会被自动跳过。
 
 ```bash
 # 查询 Coze 可用音色
-curl "http://localhost:8020/v1/tts/voices?model_type=big&page_size=50" \
+curl "http://localhost:8020/v1/audio/voices?model_type=big&page_size=50" \
   -H "Authorization: Bearer $SG_KEY"
 
-# 指定 Coze 音色合成（二进制）
-curl -X POST http://localhost:8020/v1/tts/synthesize \
+# 指定 Coze 音色合成（二进制，Coze 原生字段）
+curl -X POST http://localhost:8020/v1/audio/speech \
   -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
-  -d '{"text":"你好","voice_id":"7426720361733046281","audio_format":"mp3",
-       "response_format":"binary","emotion":"happy"}' -o out.mp3
+  -d '{"input":"你好","voice_id":"7426720361733046281","response_format":"mp3","emotion":"happy"}' -o out.mp3
 ```
 
 **响应映射与错误处理**：

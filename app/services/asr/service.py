@@ -12,7 +12,7 @@ from app.core.models import Provider
 from app.core.registry import ServiceSpec, register_service
 from app.services.asr.providers import close_client, wav_duration_seconds
 from app.services.asr.routing import PROVIDER_TYPE_SPECS, get_instance, invalidate, missing_credentials
-from app.services.asr.router import router
+from app.services.asr.router import audio_router, router
 
 
 def _test_wav(seconds: int = 3) -> bytes:
@@ -76,14 +76,17 @@ register_service(
                     "语音识别：上传音频创建订单，支持网关内轮询返回全文与分句时间戳，"
                     "也可只提交订单后用 orderId 单独查询。",
         endpoints=[
-            {"method": "POST", "path": "/v1/asr/transcribe", "summary": "音频转写（base64 / URL，可等待完成）"},
-            {"method": "POST", "path": "/v1/asr/transcribe/file", "summary": "音频转写（文件上传）"},
+            {"method": "POST", "path": "/v1/audio/transcriptions", "summary": "音频转写（Coze 风格，multipart，默认推荐）"},
+            {"method": "POST", "path": "/v1/audio/transcriptions/json", "summary": "音频转写（Coze 风格，JSON base64）"},
+            {"method": "POST", "path": "/v1/asr/transcribe", "summary": "音频转写（base64 / URL，兼容旧路径）"},
+            {"method": "POST", "path": "/v1/asr/transcribe/file", "summary": "音频转写（文件上传，兼容旧路径）"},
             {"method": "POST", "path": "/v1/asr/result", "summary": "按 orderId 查询转写结果"},
             {"method": "GET", "path": "/v1/asr/result/{order_id}", "summary": "按 orderId 查询转写结果（GET）"},
             {"method": "GET", "path": "/v1/asr/types", "summary": "支持的 ASR 厂商类型"},
         ],
         provider_types=PROVIDER_TYPE_SPECS,
         router=router,
+        extra_routers=[audio_router],
         test_provider=test_provider,
         invalidate=invalidate,
         usage_units="字符",

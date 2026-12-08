@@ -238,4 +238,55 @@ with client:
     r = client.post(f"/api/admin/providers/{tts_pid}/test", headers=H)
     expect(r.status_code == 200 and r.json()["ok"], "Coze TTS 配置即测通过", r.text)
 
+    print("\n== Coze 风格对外路径（/v1/audio/*）==")
+    # 路由确实注册（OpenAPI 里可见）
+    paths = client.get("/openapi.json").json()["paths"]
+    for p in ("/v1/audio/speech", "/v1/audio/voices", "/v1/audio/transcriptions",
+              "/v1/audio/transcriptions/json"):
+        expect(p in paths, f"对外路径 {p} 已注册", str(sorted(paths)))
+
+    # /v1/audio/speech：Coze 字段名 input + response_format=mp3 自动转二进制响应
+    r = client.post("/v1/audio/speech", headers=K, json={
+        "input": "你好扣子", "response_format": "mp3", "voice_id": "7426720361733046281",
+    })
+    expect(r.status_code == 200 and r.content == b"FAKE-MP3",
+           "/v1/audio/speech 返回二进制音频", r.text[:200])
+    expect(r.headers.get("content-type", "").startswith("audio/"),
+           "/v1/audio/speech Content-Type 为音频类型", str(r.headers))
+    coze_body = json.loads(STATE["tts_calls"][-1].content)
+    expect(coze_body["input"] == "你好扣子" and coze_body["response_format"] == "mp3",
+           "Coze input 字段与 response_format=mp3 正确透传上游", str(coze_body))
+
+    # /v1/audio/voices
+    r = client.get("/v1/audio/voices", headers=K, params={"page_size": 10})
+    expect(r.status_code == 200 and r.json()["count"] == 1,
+           "/v1/audio/voices 返回音色列表", r.text[:200])
+
+    # /v1/audio/transcriptions（multipart 文件上传，与 Coze 官方一致）
+    r = client.post("/v1/audio/transcriptions", headers=K,
+                    files={"file": ("hello.wav", tiny_wav(), "audio/wav")})
+    expect(r.status_code == 200 and r.json()["text"] == "扣子识别成功",
+           "/v1/audio/transcriptions 文件上传识别成功", r.text[:200])
+
+    # /v1/audio/transcriptions/json（JSON base64）
+    r = client.post("/v1/audio/transcriptions/json", headers=K, json={
+        "audio_base64": base64.b64encode(tiny_wav()).decode(), "filename": "hello.wav",
+    })
+    expect(r.status_code == 200 and r.json()["status"] == "completed",
+           "/v1/audio/transcriptions/json 识别成功", r.text[:200])
+
+    # 旧路径仍可用（向后兼容）
+    r = client.post("/v1/tts/synthesize", headers=K, json={"text": "旧路径"})
+    expect(r.status_code == 200, "旧路径 /v1/tts/synthesize 仍可用", r.text[:200])
+    r = client.post("/v1/asr/transcribe", headers=K, json={
+        "audio_base64": base64.b64encode(tiny_wav()).decode(),
+    })
+    expect(r.status_code == 200 and r.json()["status"] == "completed",
+           "旧路径 /v1/asr/transcribe 仍可用", r.text[:200])
+
+    # 调用日志 endpoint 记录真实请求路径
+    r = client.get("/api/admin/logs", headers=H, params={"limit": 100})
+    endpoints = [row.get("endpoint") for row in r.json().get("items", [])]
+    expect("/v1/audio/speech" in endpoints, "调用日志记录 Coze 风格路径", str(endpoints[:20]))
+
 print(f"\n✅ 全部通过：{len(PASSED)} 项")

@@ -32,7 +32,7 @@ show() {
 }
 
 echo "== 方式一：文件上传 + 网关内轮询（默认 wait=true）=="
-curl -sS -X POST "${BASE_URL}/v1/asr/transcribe/file" \
+curl -sS -X POST "${BASE_URL}/v1/audio/transcriptions" \
   -H "$AUTH" \
   -F "file=@${AUDIO}" \
   "${PROVIDER_ARG[@]}" \
@@ -41,7 +41,7 @@ curl -sS -X POST "${BASE_URL}/v1/asr/transcribe/file" \
 
 echo
 echo "== 方式二：只建单（wait=false）+ 按 order_id 查询 =="
-PENDING=$(curl -sS -X POST "${BASE_URL}/v1/asr/transcribe/file" \
+PENDING=$(curl -sS -X POST "${BASE_URL}/v1/audio/transcriptions" \
   -H "$AUTH" \
   -F "file=@${AUDIO}" \
   "${PROVIDER_ARG[@]}" \
@@ -60,7 +60,7 @@ fi
 echo
 echo "== 方式三：base64 JSON =="
 B64=$(base64 -w0 "$AUDIO" 2>/dev/null || base64 "$AUDIO" | tr -d '\n')
-curl -sS -X POST "${BASE_URL}/v1/asr/transcribe" \
+curl -sS -X POST "${BASE_URL}/v1/audio/transcriptions/json" \
   -H "$AUTH" -H "Content-Type: application/json" \
   -d "{\"audio_base64\":\"${B64}\",\"filename\":\"$(basename "$AUDIO")\",\"wait\":true}" \
   | show

@@ -63,7 +63,7 @@ def transcribe_file(path, provider=None, language=None, wait=True,
     if timeout:
         data["timeout"] = str(timeout)
     r = requests.post(
-        f"{BASE_URL}/v1/asr/transcribe/file",
+        f"{BASE_URL}/v1/audio/transcriptions",
         headers=HEADERS, files=files, data=data, timeout=timeout or 180,
     )
     return _handle(r)
@@ -82,7 +82,7 @@ def transcribe_base64(path, provider=None, wait=True, timeout=120):
     if provider:
         payload["provider"] = provider
     r = requests.post(
-        f"{BASE_URL}/v1/asr/transcribe",
+        f"{BASE_URL}/v1/audio/transcriptions/json",
         headers={**HEADERS, "Content-Type": "application/json"},
         json=payload, timeout=timeout or 180,
     )
@@ -95,7 +95,7 @@ def transcribe_url(url, provider=None, wait=True, timeout=120):
     if provider:
         payload["provider"] = provider
     r = requests.post(
-        f"{BASE_URL}/v1/asr/transcribe",
+        f"{BASE_URL}/v1/audio/transcriptions/json",
         headers={**HEADERS, "Content-Type": "application/json"},
         json=payload, timeout=timeout or 180,
     )

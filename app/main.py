@@ -134,6 +134,8 @@ async def collapse_duplicate_v1(request: Request, call_next):
 for _spec in registry.all_services():
     if _spec.router is not None:
         app.include_router(_spec.router)
+    for _extra_router in _spec.extra_routers:
+        app.include_router(_extra_router)
 
 # ---------- 管理接口 ----------
 app.include_router(admin_auth.router)

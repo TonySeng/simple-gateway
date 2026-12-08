@@ -3,11 +3,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+# Coze 原生 response_format 表示音频编码；网关原生语义是 json/binary。
+# 命中这些值时自动转成 binary 响应 + audio_format，方便 Coze 客户端直连。
+COZE_AUDIO_FORMATS = {"mp3", "wav", "pcm", "ogg_opus", "opus", "flac", "aac", "m4a"}
 
 
 class TTSRequest(BaseModel):
     text: str
+    # Coze /v1/audio/speech 用 input 表示文本；model 仅兼容忽略
+    input: str | None = None
+    model: str | None = None
     # voice 与 vcn 等价；其余字段覆盖厂商配置中的默认值
     voice: str | None = None
     vcn: str | None = None
@@ -34,6 +41,21 @@ class TTSRequest(BaseModel):
     provider: str | None = None
     # json = 返回 base64；binary = 直接返回音频字节流
     response_format: str = "json"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coze_compat(cls, values):
+        """兼容 Coze /v1/audio/speech 的字段名与 response_format 语义。"""
+        if not isinstance(values, dict):
+            return values
+        values = dict(values)
+        if not values.get("text") and values.get("input"):
+            values["text"] = values["input"]
+        rf = values.get("response_format")
+        if isinstance(rf, str) and rf.lower() in COZE_AUDIO_FORMATS:
+            values.setdefault("audio_format", "ogg_opus" if rf.lower() == "opus" else rf.lower())
+            values["response_format"] = "binary"
+        return values
 
 
 class TTSResult(BaseModel):

@@ -25,6 +25,8 @@ from app.services.tts.routing import PROVIDER_TYPE_SPECS, _tts_error, route_synt
 from app.services.tts.schemas import TTSRequest, TTSResult
 
 router = APIRouter(prefix="/v1/tts", tags=["TTS"])
+# Coze 官方路径风格（对外默认推荐）；与 /v1/tts/* 共用同一套处理逻辑，保留旧路径兼容。
+audio_router = APIRouter(prefix="/v1/audio", tags=["TTS · Coze 路径"])
 
 
 @router.get("/types", summary="支持的 TTS 厂商类型")
@@ -43,6 +45,7 @@ def list_types(key: ApiKey = Depends(api_key_auth("tts"))):
 
 
 @router.post("/synthesize", response_model=TTSResult, summary="文本转语音")
+@audio_router.post("/speech", response_model=TTSResult, summary="文本转语音（Coze 风格路径）")
 async def synthesize(
     body: TTSRequest,
     request: Request,
@@ -63,7 +66,7 @@ async def synthesize(
     max_c = effective_max_concurrency(key)
     if not key_concurrency.try_acquire(key.id, rid, max_c):
         record(
-            db, service="tts", endpoint="/v1/tts/synthesize", key=key,
+            db, service="tts", endpoint=request.url.path, key=key,
             status="error", latency_ms=int((time.monotonic() - t0) * 1000),
             error_message=f"并发请求已达上限（{max_c}）", ip=get_client_ip(request),
             error_type="concurrency_limit", request_body=req_desc,
@@ -72,7 +75,7 @@ async def synthesize(
             status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"当前 API Key 的并发请求已达上限（{max_c}），请等待部分请求完成后重试",
         )
-    live.start(rid, service="tts", endpoint="/v1/tts/synthesize", key_id=key.id, key_name=key.name,
+    live.start(rid, service="tts", endpoint=request.url.path, key_id=key.id, key_name=key.name,
                client_ip=get_client_ip(request), user_agent=request.headers.get("user-agent", ""))
     try:
         params = body.model_dump(exclude={"provider", "response_format", "text"}, exclude_none=True)
@@ -96,7 +99,7 @@ async def synthesize(
             chunks=result.get("chunks", 1),
         )
         record(
-            db, service="tts", endpoint="/v1/tts/synthesize", key=key, provider=cfg,
+            db, service="tts", endpoint=request.url.path, key=key, provider=cfg,
             status="success", http_status=200, latency_ms=out.cost_ms,
             char_count=len(body.text or ""), ip=get_client_ip(request),
             request_body=req_desc,
@@ -118,7 +121,7 @@ async def synthesize(
         return out
     except HTTPException as e:
         record(
-            db, service="tts", endpoint="/v1/tts/synthesize", key=key,
+            db, service="tts", endpoint=request.url.path, key=key,
             status="error", latency_ms=int((time.monotonic() - t0) * 1000),
             error_message=str(e.detail), http_status=e.status_code,
             ip=get_client_ip(request), error_type=getattr(e, "error_type", "") or "",
@@ -127,7 +130,7 @@ async def synthesize(
         raise
     except Exception as e:
         record(
-            db, service="tts", endpoint="/v1/tts/synthesize", key=key,
+            db, service="tts", endpoint=request.url.path, key=key,
             status="error", latency_ms=int((time.monotonic() - t0) * 1000),
             error_message=str(e), ip=get_client_ip(request),
             error_type="upstream_error", request_body=req_desc,
@@ -139,6 +142,7 @@ async def synthesize(
 
 
 @router.get("/voices", summary="查询可用音色列表（Coze）")
+@audio_router.get("/voices", summary="查询可用音色列表（Coze 风格路径）")
 async def voices(
     request: Request,
     provider: Optional[str] = Query(None),
@@ -182,7 +186,7 @@ async def voices(
             "raw": result.get("raw"),
         }
         record(
-            db, service="tts", endpoint="/v1/tts/voices", key=key, provider=cfg,
+            db, service="tts", endpoint=request.url.path, key=key, provider=cfg,
             status="success", http_status=200, latency_ms=out["cost_ms"],
             ip=get_client_ip(request), request_body=req_desc,
             response_body=dump_body({
@@ -192,7 +196,7 @@ async def voices(
         return out
     except HTTPException as e:
         record(
-            db, service="tts", endpoint="/v1/tts/voices", key=key,
+            db, service="tts", endpoint=request.url.path, key=key,
             status="error", latency_ms=int((time.monotonic() - t0) * 1000),
             error_message=str(e.detail), http_status=e.status_code,
             error_type=getattr(e, "error_type", "") or "", ip=get_client_ip(request),
@@ -201,7 +205,7 @@ async def voices(
         raise
     except Exception as e:
         record(
-            db, service="tts", endpoint="/v1/tts/voices", key=key,
+            db, service="tts", endpoint=request.url.path, key=key,
             status="error", latency_ms=int((time.monotonic() - t0) * 1000),
             error_message=str(e), ip=get_client_ip(request),
             error_type="upstream_error", request_body=req_desc,

@@ -9,7 +9,7 @@ from app.core.models import Provider
 from app.core.registry import ServiceSpec, register_service
 from app.services.tts.providers import close_coze_client
 from app.services.tts.routing import PROVIDER_TYPE_SPECS, get_instance, invalidate, missing_credentials
-from app.services.tts.router import router
+from app.services.tts.router import audio_router, router
 
 _TEST_TEXT = "您好，这是语音合成连通性测试。"
 
@@ -58,12 +58,15 @@ register_service(
         description="对接讯飞在线语音合成（流式版）与扣子 Coze 语音合成：支持发音人、语速音量音高、"
                     "情感与超长文本自动分段；Coze 额外支持音色列表查询。",
         endpoints=[
-            {"method": "POST", "path": "/v1/tts/synthesize", "summary": "文本转语音（base64 / 二进制）"},
-            {"method": "GET", "path": "/v1/tts/voices", "summary": "查询可用音色列表（Coze）"},
+            {"method": "POST", "path": "/v1/audio/speech", "summary": "文本转语音（Coze 风格，默认推荐）"},
+            {"method": "GET", "path": "/v1/audio/voices", "summary": "查询可用音色列表（Coze，默认推荐）"},
+            {"method": "POST", "path": "/v1/tts/synthesize", "summary": "文本转语音（兼容旧路径）"},
+            {"method": "GET", "path": "/v1/tts/voices", "summary": "查询可用音色列表（兼容旧路径）"},
             {"method": "GET", "path": "/v1/tts/types", "summary": "支持的 TTS 厂商类型"},
         ],
         provider_types=PROVIDER_TYPE_SPECS,
         router=router,
+        extra_routers=[audio_router],
         test_provider=test_provider,
         invalidate=invalidate,
         usage_units="字符",

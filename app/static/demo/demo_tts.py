@@ -50,7 +50,7 @@ def synthesize_json(text, provider=None, voice=None, aue="raw", **extra):
     if voice:
         payload["voice"] = voice
     r = requests.post(
-        f"{BASE_URL}/v1/tts/synthesize",
+        f"{BASE_URL}/v1/audio/speech",
         headers={**HEADERS, "Content-Type": "application/json"},
         json=payload, timeout=180,
     )
@@ -63,7 +63,7 @@ def synthesize_binary(text, out_path, provider=None, aue="lame", **extra):
     if provider:
         payload["provider"] = provider
     r = requests.post(
-        f"{BASE_URL}/v1/tts/synthesize",
+        f"{BASE_URL}/v1/audio/speech",
         headers={**HEADERS, "Content-Type": "application/json"},
         json=payload, timeout=180,
     )
@@ -85,7 +85,7 @@ def list_voices(provider=None, model_type=None, page_size=100):
         params["provider"] = provider
     if model_type:
         params["model_type"] = model_type
-    r = requests.get(f"{BASE_URL}/v1/tts/voices", headers=HEADERS, params=params, timeout=60)
+    r = requests.get(f"{BASE_URL}/v1/audio/voices", headers=HEADERS, params=params, timeout=60)
     return _handle(r)
 
 

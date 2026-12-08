@@ -9,6 +9,19 @@
 | `USAGE.md` | OCR 示例使用说明 |
 | `demo_python.py` / `demo_curl.sh` / `demo_node.js` | OCR 示例 |
 
+## 对外接口路径（Coze 风格，默认推荐）
+
+网关对外语音接口采用 Coze 官方路径风格，可直接用 Coze 风格客户端对接：
+
+| 能力 | 默认路径 | 兼容旧路径 | 说明 |
+|---|---|---|---|
+| 语音合成 | `POST /v1/audio/speech` | `/v1/tts/synthesize` | 请求支持 Coze 字段 `input`、`response_format=mp3/wav/pcm/...`（自动按二进制返回）；网关原生 `text` 同样可用 |
+| 音色列表 | `GET /v1/audio/voices` | `/v1/tts/voices` | 支持 `model_type` / `page_num` / `page_size` 等 |
+| 语音识别 | `POST /v1/audio/transcriptions` | `/v1/asr/transcribe/file` | multipart 文件上传，与 Coze 官方一致 |
+| 语音识别（JSON） | `POST /v1/audio/transcriptions/json` | `/v1/asr/transcribe` | `audio_base64` / `audio_url` 二选一 |
+
+> 鉴权仍为网关 Key（`Authorization: Bearer <网关 Key>`），厂商凭证在后台配置；路径风格改变不影响鉴权、计费与日志。查询订单结果 `/v1/asr/result`、厂商类型 `/v1/asr/types` / `/v1/tts/types` 保持不变。
+
 ## 前置准备
 
 1. 在管理后台「API Key 管理」创建 Key，按用途勾选 `asr` / `tts` 服务权限。
@@ -70,8 +83,8 @@ node demo_tts.js "你好，欢迎使用语音网关"
 
 | 字段 | 位置 | 说明 |
 |---|---|---|
-| `file` | multipart | `/v1/asr/transcribe/file` 的音频文件字段 |
-| `audio_base64` / `audio_url` | JSON | `/v1/asr/transcribe` 二选一 |
+| `file` | multipart | `/v1/audio/transcriptions` 的音频文件字段 |
+| `audio_base64` / `audio_url` | JSON | `/v1/audio/transcriptions/json` 二选一 |
 | `provider` | form/JSON | 厂商 type 或配置名，留空自动路由 |
 | `wait` | form/JSON | 默认 `true`，网关内轮询到完成；`false` 只建单 |
 | `order_id` | 响应 | 查询凭据；听写/Coze 为进程内短期缓存，讯飞转写保留 72 小时 |
@@ -82,13 +95,13 @@ node demo_tts.js "你好，欢迎使用语音网关"
 
 | 字段 | 位置 | 说明 |
 |---|---|---|
-| `text` | JSON | 必填，长文本自动切段拼接 |
+| `text` / `input` | JSON | 必填（二者等价，`input` 为 Coze 字段），长文本自动切段拼接 |
 | `voice` / `vcn` | JSON | 讯飞发音人，如 `xiaoyan` |
 | `aue` | JSON | `raw`=pcm、`lame`=mp3、`opus`=ogg_opus |
 | `voice_id` / `audio_format` | JSON | Coze 音色 ID 与编码 |
-| `response_format` | JSON | `json`（默认，返回 base64）/ `binary`（直接下载） |
+| `response_format` | JSON | 网关：`json`（默认，返回 base64）/ `binary`（直接下载）；Coze：填 `mp3` / `wav` / `pcm` 等编码时自动按二进制返回 |
 | `audio_base64` / `content_type` / `bytes` | 响应(JSON) | 音频数据与元信息 |
-| `GET /v1/tts/voices` | query | `provider` / `model_type` / `page_num` / `page_size` 等 |
+| `GET /v1/audio/voices` | query | `provider` / `model_type` / `page_num` / `page_size` 等 |
 
 ## 常见错误
 

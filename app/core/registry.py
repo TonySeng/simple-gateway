@@ -59,6 +59,8 @@ class ServiceSpec:
     endpoints: list[dict] = field(default_factory=list)
     provider_types: list[ProviderTypeSpec] = field(default_factory=list)
     router: APIRouter | None = None
+    # 附加对外路由（如 /v1/audio/* 这类与厂商协议对齐的路径），与 router 一并挂载
+    extra_routers: list[APIRouter] = field(default_factory=list)
     # async (db, provider) -> dict ；返回 {ok, message, latency_ms, ...}
     test_provider: Optional[Callable[..., Awaitable[dict]]] = None
     # 清除该服务的厂商实例缓存（配置变更后调用）

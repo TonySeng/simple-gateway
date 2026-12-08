@@ -36,6 +36,8 @@ from app.services.asr.routing import (
 from app.services.asr.schemas import ASRRequest, ASRResult, ASRSegment
 
 router = APIRouter(prefix="/v1/asr", tags=["ASR"])
+# Coze 官方路径风格（对外默认推荐）；与 /v1/asr/* 共用处理逻辑，保留旧路径兼容。
+audio_router = APIRouter(prefix="/v1/audio", tags=["ASR · Coze 路径"])
 
 MAX_AUDIO_BYTES = 500 * 1024 * 1024  # 讯飞限制 500M
 
@@ -99,6 +101,8 @@ def list_types(key: ApiKey = Depends(api_key_auth("asr"))):
 
 
 @router.post("/transcribe", response_model=ASRResult, summary="音频转写（JSON）")
+@audio_router.post("/transcriptions/json", response_model=ASRResult,
+                   summary="音频转写（Coze 风格路径，JSON base64）")
 async def transcribe(
     body: ASRRequest,
     request: Request,
@@ -124,7 +128,7 @@ async def transcribe(
                 raise ValueError("音频超过 500M 上限")
     except Exception as e:
         record(
-            db, service="asr", endpoint="/v1/asr/transcribe", key=key,
+            db, service="asr", endpoint=request.url.path, key=key,
             status="error", latency_ms=int((time.monotonic() - t0) * 1000),
             error_message=f"音频解析失败: {e}", ip=get_client_ip(request),
             error_type="invalid_request", request_body=req_desc,
@@ -134,12 +138,14 @@ async def transcribe(
     return await _execute(
         db, key, audio, body.filename, body.language, body.duration, body.options,
         body.provider, body.wait, body.poll_interval, body.timeout, body.with_raw,
-        "/v1/asr/transcribe", get_client_ip(request), t0, req_desc,
+        request.url.path, get_client_ip(request), t0, req_desc,
         request.headers.get("user-agent", ""),
     )
 
 
 @router.post("/transcribe/file", response_model=ASRResult, summary="音频转写（文件上传）")
+@audio_router.post("/transcriptions", response_model=ASRResult,
+                   summary="音频转写（Coze 风格路径，multipart 文件上传）")
 async def transcribe_file(
     request: Request,
     file: UploadFile = File(...),
@@ -170,7 +176,7 @@ async def transcribe_file(
     return await _execute(
         db, key, audio, file.filename, language, duration, opts,
         provider, wait, poll_interval, timeout, with_raw,
-        "/v1/asr/transcribe/file", get_client_ip(request), t0, req_desc,
+        request.url.path, get_client_ip(request), t0, req_desc,
         request.headers.get("user-agent", ""),
     )
 

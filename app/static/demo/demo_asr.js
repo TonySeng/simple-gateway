@@ -41,7 +41,7 @@ async function transcribeFile(file) {
   form.append("wait", "true");
   form.append("poll_interval", "2");
   providerForm(form);
-  return request(`${BASE_URL}/v1/asr/transcribe/file`, { method: "POST", body: form });
+  return request(`${BASE_URL}/v1/audio/transcriptions`, { method: "POST", body: form });
 }
 
 async function submitOnly(file) {
@@ -49,7 +49,7 @@ async function submitOnly(file) {
   form.append("file", new Blob([fs.readFileSync(file)]), path.basename(file));
   form.append("wait", "false");
   providerForm(form);
-  return request(`${BASE_URL}/v1/asr/transcribe/file`, { method: "POST", body: form });
+  return request(`${BASE_URL}/v1/audio/transcriptions`, { method: "POST", body: form });
 }
 
 async function query(orderId) {
@@ -74,7 +74,7 @@ async function transcribeBase64(file) {
   const b64 = fs.readFileSync(file).toString("base64");
   const payload = { audio_base64: b64, filename: path.basename(file), wait: true };
   if (PROVIDER) payload.provider = PROVIDER;
-  return request(`${BASE_URL}/v1/asr/transcribe`, {
+  return request(`${BASE_URL}/v1/audio/transcriptions/json`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

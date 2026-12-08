@@ -2411,14 +2411,19 @@
   -H "Content-Type: application/json" \\
   -d '{"image_base64":"<BASE64>","engine":"general"}'`;
       } else if (s.key === "asr") {
-        example = `# 网关内轮询到完成后返回全文
-curl -X POST ${origin}/v1/asr/transcribe \\
+        example = `# Coze 风格路径（multipart 文件上传，与官方一致；网关内轮询到完成返回全文）
+curl -X POST ${origin}/v1/audio/transcriptions \\
+  -H "Authorization: Bearer $SG_KEY" \\
+  -F "file=@short.wav" -F "wait=true"
+
+# JSON base64 方式
+curl -X POST ${origin}/v1/audio/transcriptions/json \\
   -H "Authorization: Bearer $SG_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"audio_base64":"<BASE64_WAV>","wait":true,"poll_interval":2,"timeout":120}'
 
 # 指定厂商：iflytek（录音文件转写）/ iflytek_dictation（语音听写，60 秒内）/ coze
-curl -X POST ${origin}/v1/asr/transcribe/file \\
+curl -X POST ${origin}/v1/audio/transcriptions \\
   -H "Authorization: Bearer $SG_KEY" \\
   -F "file=@short.wav" -F "provider=iflytek_dictation"
 
@@ -2428,25 +2433,27 @@ curl -X POST ${origin}/v1/asr/result \\
   -H "Content-Type: application/json" \\
   -d '{"order_id":"<ORDER_ID>"}'`;
       } else if (s.key === "tts") {
-        example = `# 返回 JSON（audio_base64）
-curl -X POST ${origin}/v1/tts/synthesize \\
+        example = `# Coze 风格路径：返回 JSON（audio_base64）
+curl -X POST ${origin}/v1/audio/speech \\
   -H "Authorization: Bearer $SG_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"text":"你好，欢迎使用语音合成","voice":"xiaoyan"}'
 
-# 直接下载音频字节流
-curl -X POST ${origin}/v1/tts/synthesize \\
+# Coze 原生字段：input + response_format=mp3 直接下载音频字节流
+curl -X POST ${origin}/v1/audio/speech \\
   -H "Authorization: Bearer $SG_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"text":"你好","response_format":"binary","aue":"lame"}' -o out.mp3
+  -d '{"input":"你好","voice_id":"7426720361733046281","response_format":"mp3"}' -o out.mp3
 
-# Coze：查询音色列表，再用指定音色合成
-curl "${origin}/v1/tts/voices?model_type=big&page_size=50" \\
+# Coze：查询音色列表
+curl "${origin}/v1/audio/voices?model_type=big&page_size=50" \\
   -H "Authorization: Bearer $SG_KEY"
+
+# 兼容旧路径
 curl -X POST ${origin}/v1/tts/synthesize \\
   -H "Authorization: Bearer $SG_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"text":"你好","voice_id":"7426720361733046281","audio_format":"mp3","response_format":"binary"}' -o out.mp3`;
+  -d '{"text":"你好","response_format":"binary","aue":"lame"}' -o out.mp3`;
       } else if (s.key === "llm") {
         example = `# OpenAI 兼容
 curl ${origin}/v1/chat/completions \\
