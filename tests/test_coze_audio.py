@@ -1,0 +1,241 @@
+"""Coze 音频能力接入测试（模拟上游，无需真实 PAT）。
+
+运行：.venv\\Scripts\\python.exe -m tests.test_coze_audio
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import struct
+import sys
+import wave
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.path.join(ROOT, "data", "test_coze_audio.db")
+for suffix in ("", "-wal", "-shm"):
+    try:
+        os.remove(DB_PATH + suffix)
+    except FileNotFoundError:
+        pass
+os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+
+os.environ["SG_DATABASE_URL"] = "sqlite:///" + DB_PATH.replace("\\", "/")
+os.environ["SG_ADMIN_USERNAME"] = "admin"
+os.environ["SG_ADMIN_PASSWORD"] = "Test-Admin-2026!"
+os.environ["SG_JWT_SECRET"] = "coze-test-secret-0123456789-0123456789"
+os.environ["SG_FERNET_KEY"] = "8coHn0mS0Xk8mS3m1oQ0K3xH0k1m4r2y6V8b9N1c2Z0="
+
+sys.path.insert(0, ROOT)
+
+import httpx  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.main import app  # noqa: E402
+from app.services import coze  # noqa: E402
+from app.services.asr import providers as asr_providers  # noqa: E402
+from app.services.tts import providers as tts_providers  # noqa: E402
+
+PASSED: list[str] = []
+STATE: dict = {"asr_calls": [], "tts_calls": [], "voice_calls": [], "error": False}
+
+
+def ok(label: str) -> None:
+    PASSED.append(label)
+    print(f"  [PASS] {label}")
+
+
+def expect(cond: bool, label: str, detail="") -> None:
+    if not cond:
+        print(f"  [FAIL] {label} {detail}")
+        raise SystemExit(1)
+    ok(label)
+
+
+def tiny_wav() -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"".join(struct.pack("<h", 500) for _ in range(1600)))
+    return buf.getvalue()
+
+
+def coze_handler(request: httpx.Request) -> httpx.Response:
+    path = request.url.path
+    expect_auth = request.headers.get("authorization") == "Bearer coze-pat-test"
+    if path.endswith("/audio/transcriptions"):
+        STATE["asr_calls"].append(request)
+        if not expect_auth:
+            return httpx.Response(401, json={"code": 4100, "msg": "invalid token"})
+        return httpx.Response(200, json={
+            "code": 0, "msg": "", "data": {"text": "扣子识别成功"},
+            "detail": {"logid": "log-asr-1"},
+        })
+    if path.endswith("/audio/speech"):
+        STATE["tts_calls"].append(request)
+        if STATE["error"]:
+            return httpx.Response(200, json={
+                "code": 4101, "msg": "no permission", "detail": {"logid": "log-tts-err"},
+            })
+        return httpx.Response(
+            200, content=b"FAKE-MP3", headers={"content-type": "audio/mpeg", "X-Tt-Logid": "log-tts-1"},
+        )
+    if path.endswith("/audio/voices"):
+        STATE["voice_calls"].append(request)
+        if STATE["error"]:
+            return httpx.Response(200, json={"code": 4100, "msg": "invalid token"})
+        return httpx.Response(200, json={
+            "code": 0, "msg": "",
+            "data": {
+                "has_more": True,
+                "voice_list": [{
+                    "voice_id": "7426720361733046281", "name": "柔美女友",
+                    "model_type": "big", "is_system_voice": True,
+                    "language_code": "zh", "language_name": "中文",
+                    "support_emotions": [{"emotion": "happy", "display_name": "开心"}],
+                }],
+            },
+            "detail": {"logid": "log-voice-1"},
+        })
+    return httpx.Response(404, json={"code": 4200, "msg": "not found"})
+
+
+# ---------- 纯函数 ----------
+print("\n== Coze 工具函数 ==")
+expect(coze.api_url({}, "speech_path", "/v1/audio/speech") == "https://api.coze.cn/v1/audio/speech",
+       "默认 API 根地址正确")
+expect(coze.api_url({"base_url": "https://example.test/v1", "speech_path": "/speech"},
+                    "speech_path", "/v1/audio/speech") == "https://example.test/v1/speech",
+       "自定义根地址与路径拼接正确")
+expect(coze.auth_headers("pat-x")["Authorization"] == "Bearer pat-x", "PAT 使用 Bearer 鉴权")
+try:
+    coze.check_response({"code": 4101, "msg": "no permission", "detail": {"logid": "log-x"}}, "测试")
+except RuntimeError as e:
+    expect("4101" in str(e) and "log-x" in str(e) and "listVoice" in str(e),
+           "Coze 错误映射含错误码、logid 与修复提示", str(e))
+else:
+    expect(False, "Coze 错误映射应抛异常")
+
+# ---------- 端到端 ----------
+client = TestClient(app)
+with client:
+    transport = httpx.MockTransport(coze_handler)
+    asr_providers._client = httpx.AsyncClient(transport=transport)
+    tts_providers._coze_client = httpx.AsyncClient(transport=transport)
+
+    print("\n== 厂商配置 ==")
+    r = client.post("/api/admin/login", json={"username": "admin", "password": "Test-Admin-2026!"})
+    expect(r.status_code == 200, "管理员登录成功", r.text)
+    H = {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    r = client.post("/api/admin/providers", headers=H, json={
+        "service": "asr", "type": "coze", "name": "coze-asr",
+        "credentials": {"access_token": "coze-pat-test"}, "is_default": True,
+    })
+    expect(r.status_code == 201, "创建 Coze ASR 厂商成功", r.text)
+    asr_pid = r.json()["id"]
+
+    r = client.post("/api/admin/providers", headers=H, json={
+        "service": "tts", "type": "coze", "name": "coze-tts",
+        "credentials": {"access_token": "coze-pat-test"},
+        "settings": {"voice_id": "7426720361733046281", "audio_format": "mp3"},
+        "is_default": True,
+    })
+    expect(r.status_code == 201, "创建 Coze TTS 厂商成功", r.text)
+    tts_pid = r.json()["id"]
+
+    r = client.post("/api/admin/keys", headers=H, json={
+        "name": "coze-key", "allowed_services": ["asr", "tts"],
+    })
+    expect(r.status_code == 201, "创建授权 Key 成功", r.text)
+    K = {"Authorization": f"Bearer {r.json()['key']}"}
+
+    for service in ("asr", "tts"):
+        r = client.get(f"/api/admin/providers", headers=H, params={"service": service})
+        expect(any(p["type"] == "coze" for p in r.json()), f"{service.upper()} 厂商类型列表含 coze", r.text)
+
+    print("\n== Coze ASR ==")
+    r = client.post("/v1/asr/transcribe", headers=K, json={
+        "audio_base64": base64.b64encode(tiny_wav()).decode(),
+        "filename": "hello.wav", "wait": True,
+    })
+    expect(r.status_code == 200 and r.json()["status"] == "completed", "Coze 同步识别映射为 completed", r.text)
+    expect(r.json()["text"] == "扣子识别成功" and r.json()["char_count"] == 6,
+           "Coze data.text 映射为统一全文与字数", r.text)
+    order_id = r.json()["order_id"]
+    expect(order_id.startswith("coze-"), "Coze 生成兼容 order_id", order_id)
+    req = STATE["asr_calls"][-1]
+    expect(b'name="file"' in req.content, "识别请求使用 multipart 文件字段 file", str(req.headers))
+    expect(req.headers.get("content-type", "").startswith("multipart/form-data"),
+           "识别请求 Content-Type 为 multipart", str(req.headers))
+
+    r = client.post("/v1/asr/result", headers=K, json={"order_id": order_id})
+    expect(r.status_code == 200 and r.json()["text"] == "扣子识别成功",
+           "按 order_id 查询 Coze 结果可用", r.text)
+
+    r = client.post("/v1/asr/transcribe", headers=K, json={
+        "audio_base64": base64.b64encode(tiny_wav()).decode(), "wait": False,
+    })
+    expect(r.status_code == 200 and r.json()["status"] == "processing",
+           "wait=false 返回 processing 与 order_id", r.text)
+    expect(client.post("/v1/asr/result", headers=K,
+                       json={"order_id": r.json()["order_id"]}).json()["text"] == "扣子识别成功",
+           "wait=false 后查询结果一致")
+
+    print("\n== Coze TTS ==")
+    r = client.post("/v1/tts/synthesize", headers=K, json={
+        "text": "你好扣子", "voice_id": "7426720361733046281", "audio_format": "mp3",
+        "speed_ratio": 1.2, "emotion": "happy", "emotion_scale": 3, "sample_rate": 24000,
+    })
+    expect(r.status_code == 200, "Coze 合成返回 200", r.text)
+    expect(base64.b64decode(r.json()["audio_base64"]) == b"FAKE-MP3", "Coze 音频正确透传", r.text[:200])
+    expect(r.json()["content_type"] == "audio/mpeg" and r.json()["chunks"] == 1,
+           "Coze 编码与分段元信息正确", r.text[:200])
+    expect(r.json()["sid"] == "log-tts-1", "Coze X-Tt-Logid 映射为 sid", r.text[:200])
+    body = json.loads(STATE["tts_calls"][-1].content)
+    expect(body["voice_id"] == "7426720361733046281" and body["response_format"] == "mp3",
+           "Coze 请求使用 voice_id 与 response_format", str(body))
+    expect(body["speed"] == 1.2 and body["emotion"] == "happy" and body["sample_rate"] == 24000,
+           "Coze 扩展参数透传", str(body))
+
+    before = len(STATE["tts_calls"])
+    r = client.post("/v1/tts/synthesize", headers=K, json={"text": "长文本" * 400})
+    expect(r.status_code == 200 and r.json()["chunks"] > 1,
+           "超过 1024 字节文本自动分段", r.text[:200])
+    expect(len(STATE["tts_calls"]) - before == r.json()["chunks"],
+           "每段分别调用 Coze 上游", str(len(STATE["tts_calls"]) - before))
+
+    print("\n== Coze 音色列表 ==")
+    r = client.get("/v1/tts/voices", headers=K, params={"model_type": "big", "page_size": 50})
+    expect(r.status_code == 200, "音色列表接口返回 200", r.text)
+    expect(r.json()["count"] == 1 and r.json()["has_more"] is True,
+           "音色列表分页元信息正确", r.text[:200])
+    voice = r.json()["voices"][0]
+    expect(voice["voice_id"] == "7426720361733046281" and voice["label"] == "柔美女友",
+           "音色字段映射保留原字段并补充 label", str(voice))
+    expect(voice["support_emotions"][0]["emotion"] == "happy",
+           "音色情感信息原样保留", str(voice))
+    query = STATE["voice_calls"][-1].url.params
+    expect(query.get("model_type") == "big" and query.get("page_size") == "50",
+           "音色列表查询参数透传", str(query))
+
+    print("\n== 错误处理 ==")
+    STATE["error"] = True
+    r = client.post("/v1/tts/synthesize", headers=K, json={"text": "错误测试"})
+    expect(r.status_code == 502 and "4101" in r.text and "log-tts-err" in r.text,
+           "Coze code!=0 映射为 502 且带 logid", r.text)
+    r = client.get("/v1/tts/voices", headers=K)
+    expect(r.status_code == 502 and "4100" in r.text,
+           "音色列表错误映射为 502", r.text)
+    STATE["error"] = False
+
+    print("\n== 配置即测 ==")
+    r = client.post(f"/api/admin/providers/{asr_pid}/test", headers=H)
+    expect(r.status_code == 200 and r.json()["ok"], "Coze ASR 配置即测通过", r.text)
+    r = client.post(f"/api/admin/providers/{tts_pid}/test", headers=H)
+    expect(r.status_code == 200 and r.json()["ok"], "Coze TTS 配置即测通过", r.text)
+
+print(f"\n✅ 全部通过：{len(PASSED)} 项")
