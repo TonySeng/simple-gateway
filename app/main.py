@@ -130,6 +130,23 @@ async def collapse_duplicate_v1(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def static_cache_control(request: Request, call_next):
+    """后台静态资源缓存策略。
+
+    index.html 必须每次校验，否则版本号升级后浏览器仍用旧页面、加载旧 app.js，
+    表现为「文档改了但页面还是老内容」。带 ?v= 的资源内容不变，可长缓存。
+    """
+    resp = await call_next(request)
+    path = request.scope.get("path", "")
+    if path.startswith("/admin"):
+        if path in ("/admin", "/admin/") or path.endswith("/index.html"):
+            resp.headers["Cache-Control"] = "no-cache"
+        elif request.scope.get("query_string"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp
+
+
 # ---------- 对外服务路由 ----------
 for _spec in registry.all_services():
     if _spec.router is not None:

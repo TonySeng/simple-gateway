@@ -2526,7 +2526,7 @@ curl ${origin}/v1/messages \\
     key="asr",
     label="语音识别",
     description="统一对接云端 ASR 与私有化服务",
-    endpoints=[{"method": "POST", "path": "/v1/asr/transcribe", "summary": "语音转写"}],
+    endpoints=[{"method": "POST", "path": "/v1/audio/transcriptions", "summary": "语音转写（Coze 风格）"}],
     provider_types=[ProviderTypeSpec(
         type="generic",
         label="通用 HTTP ASR",
