@@ -3,6 +3,8 @@
 一个进程、一套后台、一套 API Key，同时对外提供：
 
 * OCR 识别      ``/v1/ocr/*``
+* 语音识别      ``/v1/asr/*``（录音文件转写）
+* 语音合成      ``/v1/tts/*``（在线流式合成）
 * 大模型对话    ``/v1/chat/completions``（OpenAI 兼容）与 ``/v1/messages``（Anthropic 兼容）
 
 新增中转服务只需在 ``app/services/`` 下加一个包并注册 **ServiceSpec**（见
@@ -92,7 +94,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title=settings.app_name,
     version=settings.version,
-    description="统一 AI 能力中转网关：OCR + LLM，可插拔扩展更多服务。",
+    description="统一 AI 能力中转网关：OCR + ASR + TTS + LLM，可插拔扩展更多服务。",
     lifespan=lifespan,
 )
 

@@ -640,13 +640,21 @@
   function openTestModal(p) {
     const spec = typeSpec(p.service, p.type);
     const isOcr = p.service === "ocr";
+    const isAsr = p.service === "asr";
+    const isTts = p.service === "tts";
     modal(`
       <div class="modal-head"><h3>配置即测 · ${esc(p.name)}</h3><button class="link" id="x">✕</button></div>
       <div class="modal-body">
         <div class="hint-box">使用已保存的真实凭证实际调用一次上游，验证地址、鉴权与网络连通性。</div>
-        ${isOcr ? `
-          <div class="field"><span>测试图片（可选，留空用内置测试图）</span><input name="file" type="file" accept="image/*" /></div>
-          <div class="field"><span>engine（可选）</span><input name="engine" placeholder="general / accurate / idcard ..." /></div>`
+        ${isOcr || isAsr ? `
+          <div class="field"><span>测试${isOcr ? "图片" : "音频"}（可选，留空用内置${isOcr ? "测试图" : "3 秒正弦波 WAV"}）</span><input name="file" type="file" accept="${isOcr ? "image/*" : "audio/*"}" /></div>
+          ${isOcr
+            ? `<div class="field"><span>engine（可选）</span><input name="engine" placeholder="general / accurate / idcard ..." /></div>`
+            : `<div class="field"><span>语种（可选）</span><input name="language" placeholder="cn / en / cn_cantonese ..." /></div>
+               <div class="hint">只验证上传建单与签名；返回的 orderId 可用于 /v1/asr/result 查全文。</div>`}`
+        : isTts ? `
+          <div class="field"><span>合成文本（可选）</span><input name="text" placeholder="留空用内置测试文本" /></div>
+          <div class="field"><span>发音人 vcn（可选）</span><input name="voice" placeholder="留空用厂商配置默认值" /></div>`
         : `<div class="hint-box">将请求上游「模型列表」接口（OpenAI 风格），返回模型数量即视为连通。</div>`}
         <div id="test-result"></div>
       </div>
@@ -664,14 +672,24 @@
       let hasBody = false;
       const fileEl = root.querySelector('input[name="file"]');
       if (fileEl && fileEl.files[0]) { fd.append("file", fileEl.files[0]); hasBody = true; }
+      const extra = {};
       const eng = root.querySelector('input[name="engine"]');
-      if (eng && eng.value.trim()) { fd.append("params", JSON.stringify({ engine: eng.value.trim() })); hasBody = true; }
+      if (eng && eng.value.trim()) extra.engine = eng.value.trim();
+      const lang = root.querySelector('input[name="language"]');
+      if (lang && lang.value.trim()) extra.language = lang.value.trim();
+      const textEl = root.querySelector('input[name="text"]');
+      if (textEl && textEl.value.trim()) extra.text = textEl.value.trim();
+      const voiceEl = root.querySelector('input[name="voice"]');
+      if (voiceEl && voiceEl.value.trim()) extra.voice = voiceEl.value.trim();
+      if (Object.keys(extra).length) { fd.append("params", JSON.stringify(extra)); hasBody = true; }
       try {
         const r = await api(`/api/admin/providers/${p.id}/test`, "POST", hasBody ? fd : undefined);
         if (r.ok) {
           let detail = "";
           if (r.detail && r.detail.text) detail = `<pre class="code" style="margin-top:8px">${esc(r.detail.text)}</pre>`;
           if (r.detail && r.detail.models) detail = `<div class="small muted" style="margin-top:8px">示例模型：${esc((r.detail.models || []).slice(0, 10).join(", "))}</div>`;
+          if (r.detail && r.detail.order_id) detail = `<div class="small muted" style="margin-top:8px">orderId：<span class="mono">${esc(r.detail.order_id)}</span>（用 /v1/asr/result 查全文）</div>`;
+          if (r.detail && r.detail.audio_bytes) detail = `<div class="small muted" style="margin-top:8px">音频 ${r.detail.audio_bytes} 字节 · ${esc(r.detail.content_type || "")} · 发音人 ${esc(r.detail.voice || "")}</div>`;
           box.innerHTML = `<div class="hint-box" style="border-color:rgba(52,211,153,.4);color:var(--ok)">
             ✓ 成功 · ${r.latency_ms} ms · ${esc(r.message)}</div>${detail}`;
         } else {
@@ -2392,6 +2410,43 @@
   -H "Authorization: Bearer $SG_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"image_base64":"<BASE64>","engine":"general"}'`;
+      } else if (s.key === "asr") {
+        example = `# 网关内轮询到完成后返回全文
+curl -X POST ${origin}/v1/asr/transcribe \\
+  -H "Authorization: Bearer $SG_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"audio_base64":"<BASE64_WAV>","wait":true,"poll_interval":2,"timeout":120}'
+
+# 指定厂商：iflytek（录音文件转写）/ iflytek_dictation（语音听写，60 秒内）/ coze
+curl -X POST ${origin}/v1/asr/transcribe/file \\
+  -H "Authorization: Bearer $SG_KEY" \\
+  -F "file=@short.wav" -F "provider=iflytek_dictation"
+
+# 只建单，稍后用 orderId 查结果（讯飞结果保留 72 小时；听写/Coze 结果仅在进程内短期缓存）
+curl -X POST ${origin}/v1/asr/result \\
+  -H "Authorization: Bearer $SG_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"order_id":"<ORDER_ID>"}'`;
+      } else if (s.key === "tts") {
+        example = `# 返回 JSON（audio_base64）
+curl -X POST ${origin}/v1/tts/synthesize \\
+  -H "Authorization: Bearer $SG_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"text":"你好，欢迎使用语音合成","voice":"xiaoyan"}'
+
+# 直接下载音频字节流
+curl -X POST ${origin}/v1/tts/synthesize \\
+  -H "Authorization: Bearer $SG_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"text":"你好","response_format":"binary","aue":"lame"}' -o out.mp3
+
+# Coze：查询音色列表，再用指定音色合成
+curl "${origin}/v1/tts/voices?model_type=big&page_size=50" \\
+  -H "Authorization: Bearer $SG_KEY"
+curl -X POST ${origin}/v1/tts/synthesize \\
+  -H "Authorization: Bearer $SG_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"text":"你好","voice_id":"7426720361733046281","audio_format":"mp3","response_format":"binary"}' -o out.mp3`;
       } else if (s.key === "llm") {
         example = `# OpenAI 兼容
 curl ${origin}/v1/chat/completions \\
@@ -2416,16 +2471,32 @@ curl ${origin}/v1/messages \\
       </div>`;
     }).join("");
 
-    const ocrDemos = App.services.some((s) => s.key === "ocr") ? `
+    const demoCard = (title, files) => `
       <div class="card" style="margin-top:16px">
-        <h3>OCR 调用 Demo</h3>
+        <h3>${title}</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <a class="btn-ghost btn-sm" href="/admin/demo/demo_python.py" download>Python Demo</a>
-          <a class="btn-ghost btn-sm" href="/admin/demo/demo_curl.sh" download>curl Demo</a>
-          <a class="btn-ghost btn-sm" href="/admin/demo/demo_node.js" download>Node.js Demo</a>
-          <a class="btn-ghost btn-sm" href="/admin/demo/USAGE.md" download>使用说明（MD）</a>
+          ${files.map(([label, href]) => `<a class="btn-ghost btn-sm" href="${href}" download>${label}</a>`).join("")}
         </div>
-      </div>` : "";
+      </div>`;
+    const ocrDemos = App.services.some((s) => s.key === "ocr") ? demoCard("OCR 调用 Demo", [
+      ["Python Demo", "/admin/demo/demo_python.py"],
+      ["curl Demo", "/admin/demo/demo_curl.sh"],
+      ["Node.js Demo", "/admin/demo/demo_node.js"],
+      ["使用说明（MD）", "/admin/demo/USAGE.md"],
+    ]) : "";
+    const asrDemos = App.services.some((s) => s.key === "asr") ? demoCard("ASR 语音识别调用 Demo", [
+      ["Python Demo", "/admin/demo/demo_asr.py"],
+      ["curl Demo", "/admin/demo/demo_asr.sh"],
+      ["Node.js Demo", "/admin/demo/demo_asr.js"],
+    ]) : "";
+    const ttsDemos = App.services.some((s) => s.key === "tts") ? demoCard("TTS 语音合成调用 Demo", [
+      ["Python Demo", "/admin/demo/demo_tts.py"],
+      ["curl Demo", "/admin/demo/demo_tts.sh"],
+      ["Node.js Demo", "/admin/demo/demo_tts.js"],
+    ]) : "";
+    const audioDemos = (asrDemos || ttsDemos) ? demoCard("语音能力接入说明（ASR / TTS）", [
+      ["使用说明（MD）", "/admin/demo/AUDIO_USAGE.md"],
+    ]) : "";
 
     $("#content").innerHTML = `
       <div class="page-head">
@@ -2433,6 +2504,9 @@ curl ${origin}/v1/messages \\
       </div>
       ${svcBlocks}
       ${ocrDemos}
+      ${asrDemos}
+      ${ttsDemos}
+      ${audioDemos}
       <div class="card" style="margin-top:16px">
         <h3>如何接入新的中转服务</h3>
         <p class="small muted" style="line-height:1.85;margin:0 0 10px">

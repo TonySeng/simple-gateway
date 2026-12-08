@@ -105,11 +105,12 @@ with client:
 
     print("\n== 基础 ==")
     r = client.get("/health")
-    expect(r.status_code == 200 and set(r.json()["services"]) == {"ocr", "llm"}, "健康检查返回两个服务", r.text)
+    expect(r.status_code == 200 and set(r.json()["services"]) == {"ocr", "asr", "tts", "llm"},
+           "健康检查返回四个服务", r.text)
 
     r = client.get("/api/admin/config")
     cfg = r.json()
-    expect(cfg["auth_enabled"] is True and len(cfg["services"]) == 2, "启动配置含服务元信息")
+    expect(cfg["auth_enabled"] is True and len(cfg["services"]) == 4, "启动配置含服务元信息")
     expect(any(t["type"] == "baidu" for s in cfg["services"] if s["key"] == "ocr" for t in s["provider_types"]),
            "OCR 厂商表单元信息可下发")
 
@@ -300,8 +301,8 @@ with client:
     r = client.get("/api/admin/stats/overview", headers=H, params={"days": 7})
     ov = r.json()
     expect(ov["total_requests"] >= 5 and ov["success"] >= 3, "总览统计正确", str(ov))
-    expect(len(ov["services"]) == 2 and {s["service"] for s in ov["services"]} == {"ocr", "llm"},
-           "统计含服务维度")
+    expect({"ocr", "llm"}.issubset({s["service"] for s in ov["services"]}),
+           "统计含服务维度", str(ov["services"]))
     llm_stat = next(s for s in ov["services"] if s["service"] == "llm")
     expect(llm_stat["tokens"] >= 25 and llm_stat["cost"] > 0, "按服务聚合 tokens 与费用", str(llm_stat))
 

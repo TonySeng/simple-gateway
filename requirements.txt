@@ -11,6 +11,8 @@ psycopg[binary]>=3.1
 
 # --- HTTP ---
 httpx==0.27.2
+# TTS（讯飞流式语音合成）WebSocket 客户端；12/13 与 14+ 的请求头参数均已兼容
+websockets>=12,<18
 
 # --- 安全 ---
 cryptography==43.0.3

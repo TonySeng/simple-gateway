@@ -1,7 +1,7 @@
 # Simple Gateway · 统一 AI 能力中转网关
 
-把 **OCR 中转** 与 **LLM 中转** 合并成一个应用：一个进程、一套管理后台、一套 API Key、
-一套用量统计。对外仍然是两个各自熟悉的接口风格，对内共用同一套厂商配置、鉴权、配额与日志。
+把 **OCR / ASR / TTS / LLM 中转** 合并成一个应用：一个进程、一套管理后台、一套 API Key、
+一套用量统计。对内共用同一套厂商配置、鉴权、配额与日志，对外各自提供简洁的统一接口。
 
 设计目标是**可插拔**：新增一个中转服务（ASR、翻译、向量化、图像生成……）不需要改数据库、
 不需要改管理后台，只需要新增一个服务包并注册 `ServiceSpec`。
@@ -12,6 +12,9 @@
                        │        │                                                                │
                        │        ├── OCR 服务   /v1/ocr/*        ──▶ 腾讯/阿里/百度/讯飞/华为/火山  │
                        │        │                                  PaddleOCR / 通用 HTTP           │
+                       │        ├── ASR 服务   /v1/asr/*        ──▶ 讯飞录音文件转写 / 语音听写  │
+                       │        │                                  Coze 语音识别                  │
+                       │        ├── TTS 服务   /v1/tts/*        ──▶ 讯飞在线语音合成（WebSocket） │
                        │        ├── LLM 服务   /v1/chat/completions                        │
                        │        │              /v1/messages           ──▶ OpenAI 兼容 / Anthropic │
                        │        │              /v1/images/generations                       │
@@ -42,6 +45,29 @@
 - 8 类适配器：腾讯云、阿里云、百度智能云、讯飞、华为云、火山引擎、私有化 PaddleOCR、通用 HTTP。
 - 统一返回：全文 + 结构化区块（文本/bbox/polygon/置信度）+ 页数 + 字符数 + 耗时。
 - 自动降级：默认标记 → 权重大 → 优先级小，依次尝试；指定 `provider` 时失败不降级。
+
+**ASR 服务（讯飞录音文件转写 / 语音听写 / Coze）**
+
+三种厂商类型共用 `/v1/asr/*` 接口，按 `provider` 或默认路由选择：
+
+- `iflytek` 录音文件转写（标准版）：上传音频建单（`signa = base64(HmacSHA1(MD5(appId+ts), SecretKey))`），
+  支持文件流/外链。`wait=true` 时网关内轮询 `getResult` 返回全文 + 分句时间戳 + 角色；`wait=false`
+  只返回 `order_id`，之后用 `/v1/asr/result` 查询（订单保留 72 小时、最多查 100 次）。
+  标准 WAV 自动推算时长；`options` 可透传 `hotWord` / `roleType` / `pd` / `transLanguage`。
+- `iflytek_dictation` 语音听写（流式版）：WebSocket 一次性会话，凭证与在线 TTS 相同
+  （`app_id + api_key + api_secret`，需控制台开通「语音听写（流式版）」）。音频按 8000B/帧、
+  间隔 40ms 发送，末帧 `status=2`；响应从 `ws[].cw[].w` 拼接，可选 `dwa=wpgs` 动态修正。
+  单次最长 60 秒、8k/16k 16bit 单声道（WAV 自动归一化），适合短音频即时识别；超长请用录音文件转写。
+  网关同样生成 `iflydict-` 前缀 `order_id` 供 `/v1/asr/result` 查询（结果进程内短期缓存）。
+- `coze` 语音识别：PAT 鉴权、同步 multipart，`data.text` 映射为全文，详见「Coze 音频兼容」。
+
+**TTS 服务（讯飞在线语音合成）**
+
+- WebSocket 握手支持两种鉴权：`app_id + api_password`（x-api-key 头）或 `app_id + api_key + api_secret`
+  （HMAC-SHA256 签名）；`date` 为 RFC1123 GMT，与服务端偏差需小于 5 分钟。
+- 支持发音人 `vcn`、语速/音量/音高、背景音、`aue`（raw/lame/opus/speex）、`tte` 文本编码。
+- 单次文本不超过 8000 字节；超长文本按语义边界自动分段合成并拼接音频，返回 JSON（base64）
+  或 `response_format=binary` 的音频字节流。
 
 **LLM 服务**
 
@@ -80,6 +106,18 @@ simple gateway/
 │   │   │   ├── routing.py      厂商注册表 + 降级路由
 │   │   │   ├── router.py       /v1/ocr/*
 │   │   │   └── providers/      8 个适配器 + 签名/归一化
+│   │   ├── asr/
+│   │   │   ├── service.py      ServiceSpec 注册 + 配置即测
+│   │   │   ├── routing.py      厂商注册表 + 降级路由
+│   │   │   ├── router.py       /v1/asr/*
+│   │   │   ├── providers.py    讯飞 LFASR 建单/查询适配器
+│   │   │   └── sign.py         signa 签名 + 错误码
+│   │   ├── tts/
+│   │   │   ├── service.py      ServiceSpec 注册 + 配置即测
+│   │   │   ├── routing.py      厂商注册表 + 降级路由
+│   │   │   ├── router.py       /v1/tts/*
+│   │   │   ├── providers.py    讯飞 WebSocket 合成适配器 + 长文本切分
+│   │   │   └── sign.py         握手鉴权 URL + 错误码
 │   │   └── llm/
 │   │       ├── service.py      ServiceSpec 注册 + 模型管理接口
 │   │       ├── router.py       /v1/chat/completions、/v1/messages、/v1/models
@@ -91,6 +129,7 @@ simple gateway/
 ├── tools/migrate_legacy.py     旧 OCR Relay / LLM Gateway 数据迁移
 ├── tools/migrate_to_pg.py       SQLite → PostgreSQL 迁移（切换数据库时用）
 ├── tests/smoke.py              端到端冒烟测试（52 项断言）
+├── tests/test_asr_tts.py       ASR/TTS 接入测试（签名、建单/轮询、WS 合成、统一日志）
 ├── Dockerfile · docker-compose.yml · requirements.txt · .env.example
 ```
 
@@ -124,7 +163,7 @@ python run.py                # 默认 http://0.0.0.0:8000
 | 服务与提供商 | 按服务分标签页；厂商卡片支持启停、权重/优先级、默认标记、配置即测；LLM 额外有模型与单价管理 |
 | API Key | 跨服务授权、服务级厂商白名单、三种配额、速率限制、并发限制、过期时间；明文仅创建时展示一次 |
 | 用量与日志 | 按服务/状态/Key/模型/时间筛选，展开可见错误原因 |
-| 接入说明 | 每个服务的接口清单与调用示例、OCR Demo 下载、扩展新服务的步骤 |
+| 接入说明 | 每个服务的接口清单与调用示例、OCR / ASR / TTS Demo 下载、扩展新服务的步骤 |
 
 厂商表单是**动态渲染**的：字段全部来自服务注册表里的 `ProviderTypeSpec`，所以新增厂商类型
 （或新增服务）后，后台自动出现对应输入框，不需要写前端代码。
@@ -132,6 +171,16 @@ python run.py                # 默认 http://0.0.0.0:8000
 ## 对外接口
 
 Base URL：`http://<host>:<port>`，鉴权：`Authorization: Bearer <网关 Key>`。
+
+**可下载调用示例**（管理后台「接入说明」页底部，或 `app/static/demo/`）：
+
+| 服务 | Python | curl | Node.js | 说明 |
+|---|---|---|---|---|
+| OCR | `demo_python.py` | `demo_curl.sh` | `demo_node.js` | `USAGE.md` |
+| ASR | `demo_asr.py` | `demo_asr.sh` | `demo_asr.js` | `AUDIO_USAGE.md` |
+| TTS | `demo_tts.py` | `demo_tts.sh` | `demo_tts.js` | `AUDIO_USAGE.md` |
+
+运行前设置 `SG_BASE_URL` 与 `SG_API_KEY`；语音服务 Key 需勾选 `asr` / `tts` 权限。
 
 ### OCR
 
@@ -161,6 +210,117 @@ curl -X POST http://localhost:8020/v1/ocr/recognize/file \
 - `provider` 可填厂商 `type`（如 `tencent`）或配置名（如 `腾讯云OCR`）；留空走自动路由。
 - 腾讯云 `engine`：`general|general_basic`、`accurate|general_accurate`、`handwriting`、`idcard`、
   `bizlicense`、`bankcard`、`vin`、`plate`、`formula`、`table`、`waybill`。
+
+### ASR（录音文件转写 / 语音听写 / Coze）
+
+```bash
+# 网关内轮询到完成后返回全文（默认 wait=true）
+curl -X POST http://localhost:8020/v1/asr/transcribe \
+  -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
+  -d '{"audio_base64":"<BASE64_WAV>","language":"cn","wait":true,"poll_interval":2,"timeout":120}'
+
+# 文件直传
+curl -X POST http://localhost:8020/v1/asr/transcribe/file \
+  -H "Authorization: Bearer $SG_KEY" \
+  -F "file=@meeting.wav" -F "language=cn"
+
+# 指定讯飞语音听写（60 秒内短音频，WebSocket 一次性会话）
+curl -X POST http://localhost:8020/v1/asr/transcribe/file \
+  -H "Authorization: Bearer $SG_KEY" \
+  -F "file=@short.wav" -F "provider=iflytek_dictation"
+
+# 只建单，之后按 order_id 查询
+curl -X POST http://localhost:8020/v1/asr/result \
+  -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
+  -d '{"order_id":"<ORDER_ID>"}'
+```
+
+```json
+{
+  "request_id": "…", "provider": "iflytek", "order_id": "…", "status": "completed",
+  "text": "你好，世界",
+  "segments": [{"text":"你好，世界","start_ms":0,"end_ms":1200,"speaker":"0"}],
+  "char_count": 5, "cost_ms": 3800
+}
+```
+
+> `status` 为 `processing` 时表示订单还没转写完（到达网关 `timeout` 或讯飞 100 次查询上限），
+> 用 `order_id` 继续查询即可；上游失败会以 502 返回并带 `failType` 说明。
+
+### TTS（在线语音合成）
+
+```bash
+# 返回 base64 JSON
+curl -X POST http://localhost:8020/v1/tts/synthesize \
+  -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
+  -d '{"text":"你好，欢迎使用语音合成","voice":"xiaoyan","aue":"raw"}'
+
+# 直接返回音频字节（lame = mp3，自动带 sfl=1）
+curl -X POST http://localhost:8020/v1/tts/synthesize \
+  -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
+  -d '{"text":"你好","response_format":"binary","aue":"lame"}' -o out.mp3
+```
+
+```json
+{
+  "request_id": "…", "provider": "iflytek",
+  "audio_base64": "…", "content_type": "audio/pcm", "bytes": 64000,
+  "sid": "tts…", "voice": "xiaoyan", "aue": "raw", "sample_rate": 16000,
+  "chunks": 1, "cost_ms": 620
+}
+```
+
+### 扣子 Coze 音频接入（ASR / TTS / 音色列表）
+
+在后台「服务与提供商」分别为 ASR、TTS 新建 `coze` 类型配置；凭证只填 `access_token`
+（扣子个人访问令牌 PAT），Header 固定为 `Authorization: Bearer <PAT>`。PAT 需按用途勾选
+`createTranscription`、`createSpeech`、`listVoice` 权限。
+
+**配置方式**（高级设置，均可留空用默认值）：
+
+| 设置项 | 默认值 | 说明 |
+|---|---|---|
+| `base_url` | `https://api.coze.cn` | 可填完整根地址，便于走代理/私有网关 |
+| `transcription_path` | `/v1/audio/transcriptions` | 语音识别路径 |
+| `speech_path` | `/v1/audio/speech` | 语音合成路径 |
+| `voices_path` | `/v1/audio/voices` | 音色列表路径 |
+| `file_field` | `file` | 识别接口的 multipart 字段名；Coze 文档正文写 `body`、curl 示例写 `file`，若报 `4300` 可切换为 `body` |
+| `voice_id` | `7426720361733046281` | 默认音色（柔美女友） |
+| `audio_format` | `mp3` | 编码：`wav` / `pcm` / `mp3` / `ogg_opus` |
+| `max_chunks` | `20` | 长文本最多切分段数 |
+
+**请求参数映射**（对现有调用方式向后兼容，无需改 ASR/TTS 路径）：
+
+- ASR：沿用 `/v1/asr/transcribe` 与 `/v1/asr/transcribe/file`，只上传音频。Coze 是同步识别，
+  网关在提交时即完成识别并生成 `coze-` 前缀的 `order_id`；`wait=false` 与按 `order_id` 查询照常可用，
+  结果仅在进程内短期缓存。`language` 在 Coze 文件识别接口中不支持，会被忽略。
+- TTS：沿用 `/v1/tts/synthesize`。`voice_id` 覆盖 `voice`/`vcn`；`audio_format` 或旧 `aue`
+  （`raw→pcm`、`lame→mp3`、`opus→ogg_opus`）映射为 Coze 的 `response_format`；
+  新增可选字段 `speed_ratio`、`sample_rate`、`loudness_rate`、`emotion`、`emotion_scale`、
+  `context_texts` 原样透传。文本超过 1024 字节自动按语义切段、音频拼接后返回。
+- 音色列表：`GET /v1/tts/voices`，支持 `provider`、`model_type`、`voice_state`、
+  `filter_system_voice`、`page_num`、`page_size`、`with_raw`；不支持该能力的厂商会被自动跳过。
+
+```bash
+# 查询 Coze 可用音色
+curl "http://localhost:8020/v1/tts/voices?model_type=big&page_size=50" \
+  -H "Authorization: Bearer $SG_KEY"
+
+# 指定 Coze 音色合成（二进制）
+curl -X POST http://localhost:8020/v1/tts/synthesize \
+  -H "Authorization: Bearer $SG_KEY" -H "Content-Type: application/json" \
+  -d '{"text":"你好","voice_id":"7426720361733046281","audio_format":"mp3",
+       "response_format":"binary","emotion":"happy"}' -o out.mp3
+```
+
+**响应映射与错误处理**：
+
+- Coze `data.text` → 网关 `text`/`char_count`，`detail.logid` 保留在 `raw`；
+  `audio/speech` 返回的二进制音频 → `audio_base64`，`X-Tt-Logid` → `sid`；
+  `data.voice_list` → `voices`（保留原字段并补充 `id`/`label`），`has_more` 原样透传。
+- Coze JSON `code != 0` 或 HTTP 4xx/5xx → 网关 502，错误文案含 `code`、`msg`、
+  常见原因提示与 `logid`（如 `4101` 权限不足、`4100` PAT 无效、`4302` 文件超限、
+  `4028` 积分不足）。参数类问题（空文本、音频超过 10MB、无可用 Coze 厂商）返回 400。
 
 ### LLM
 
