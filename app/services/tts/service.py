@@ -1,7 +1,10 @@
 """TTS 服务定义：对外接口、厂商表单元信息、配置即测。"""
 from __future__ import annotations
 
+import base64
+import io
 import time
+import wave
 
 from sqlalchemy.orm import Session
 
@@ -13,6 +16,32 @@ from app.services.tts.routing import PROVIDER_TYPE_SPECS, get_instance, invalida
 from app.services.tts.router import audio_router, router
 
 _TEST_TEXT = "您好，这是语音合成连通性测试。"
+# 配置即测的试听数据走 JSON 返回，超过该大小就不再附带 base64，避免撑爆响应
+_MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+
+
+def _playable_audio(audio: bytes, content_type: str, sample_rate: int) -> tuple[bytes, str, str]:
+    """转成浏览器 <audio> 可直接播放的格式，返回 (音频, MIME, 文件名)。
+
+    讯飞默认 aue=raw 返回裸 PCM，浏览器无法直接播放，这里封装成标准 16bit 单声道 WAV；
+    Coze 返回 mp3/wav/ogg 等容器格式时原样透传。
+    """
+    ct = (content_type or "").lower()
+    if any(key in ct for key in ("pcm", "l16", "raw", "octet-stream")):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(int(sample_rate or 16000))
+            wav.writeframes(audio)
+        return buf.getvalue(), "audio/wav", "tts-test.wav"
+    if "mpeg" in ct or "mp3" in ct:
+        return audio, "audio/mpeg", "tts-test.mp3"
+    if "ogg" in ct:
+        return audio, "audio/ogg", "tts-test.ogg"
+    if "wav" in ct:
+        return audio, "audio/wav", "tts-test.wav"
+    return audio, (content_type or "audio/mpeg"), "tts-test.mp3"
 
 
 async def test_provider(
@@ -32,16 +61,29 @@ async def test_provider(
             "voice": params.get("voice"), "aue": params.get("aue"),
         })
         audio = result["audio"]
+        detail: dict = {
+            "audio_bytes": len(audio),
+            "content_type": result.get("content_type", ""),
+            "voice": result.get("voice", ""),
+            "sid": result.get("sid", ""),
+        }
+        if len(audio) <= _MAX_PREVIEW_BYTES:
+            playable, mime, filename = _playable_audio(
+                audio, result.get("content_type", ""), int(result.get("sample_rate") or 16000)
+            )
+            detail.update({
+                "audio_base64": base64.b64encode(playable).decode("ascii"),
+                "audio_mime": mime,
+                "audio_filename": filename,
+                "preview_bytes": len(playable),
+            })
+        else:
+            detail["preview_skipped"] = "音频超过 2MB，未附带试听数据"
         return {
             "ok": True,
             "message": f"合成成功，{len(audio)} 字节 / {result.get('chunks', 1)} 段",
             "latency_ms": int((time.monotonic() - t0) * 1000),
-            "detail": {
-                "audio_bytes": len(audio),
-                "content_type": result.get("content_type", ""),
-                "voice": result.get("voice", ""),
-                "sid": result.get("sid", ""),
-            },
+            "detail": detail,
         }
     except Exception as e:
         return {

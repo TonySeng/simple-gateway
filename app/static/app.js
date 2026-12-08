@@ -846,7 +846,19 @@
           if (r.detail && r.detail.text) detail = `<pre class="code" style="margin-top:8px">${esc(r.detail.text)}</pre>`;
           if (r.detail && r.detail.models) detail = `<div class="small muted" style="margin-top:8px">示例模型：${esc((r.detail.models || []).slice(0, 10).join(", "))}</div>`;
           if (r.detail && r.detail.order_id) detail = `<div class="small muted" style="margin-top:8px">orderId：<span class="mono">${esc(r.detail.order_id)}</span>（用 /v1/asr/result 查全文）</div>`;
-          if (r.detail && r.detail.audio_bytes) detail = `<div class="small muted" style="margin-top:8px">音频 ${r.detail.audio_bytes} 字节 · ${esc(r.detail.content_type || "")} · 发音人 ${esc(r.detail.voice || "")}</div>`;
+          if (r.detail && r.detail.audio_bytes) {
+            detail = `<div class="small muted" style="margin-top:8px">音频 ${r.detail.audio_bytes} 字节 · ${esc(r.detail.content_type || "")} · 发音人 ${esc(r.detail.voice || "")}</div>`;
+            if (r.detail.audio_base64) {
+              const src = `data:${r.detail.audio_mime || "audio/mpeg"};base64,${r.detail.audio_base64}`;
+              detail += `<div style="margin-top:10px">
+                <div class="small muted" style="margin-bottom:6px">试听合成结果（${r.detail.preview_bytes || r.detail.audio_bytes} 字节）</div>
+                <audio controls preload="metadata" src="${esc(src)}" style="width:100%"></audio>
+                <a class="btn-ghost btn-sm" href="${esc(src)}" download="${esc(r.detail.audio_filename || "tts-test.mp3")}" style="display:inline-block;margin-top:8px">下载音频</a>
+              </div>`;
+            } else if (r.detail.preview_skipped) {
+              detail += `<div class="small muted" style="margin-top:6px">${esc(r.detail.preview_skipped)}</div>`;
+            }
+          }
           box.innerHTML = `<div class="hint-box" style="border-color:rgba(52,211,153,.4);color:var(--ok)">
             ✓ 成功 · ${r.latency_ms} ms · ${esc(r.message)}</div>${detail}`;
         } else {

@@ -97,5 +97,10 @@ expect(SRC.includes("fetchedVoices || []"), "名称下拉读取上游拉取音�
 expect(/\$\{esc\(v\.name \|\| v\.id\)\}/.test(SRC), "option 文本优先取音色名称");
 expect(SRC.includes("if (f.array)"), "保存逻辑允许 voices 为 JSON 数组");
 
+console.log("\n== 配置即测试听控件（源码断言） ==");
+expect(SRC.includes("r.detail.audio_base64"), "测试成功后读取试听音频数据");
+expect(SRC.includes("<audio controls"), "渲染浏览器试听播放器");
+expect(SRC.includes("audio_filename") && SRC.includes("download="), "试听结果提供下载链接");
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} 通过 ${passed} 项，失败 ${failed} 项`);
 process.exit(failed === 0 ? 0 : 1);

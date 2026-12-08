@@ -239,6 +239,11 @@ with client:
     expect(r.status_code == 200 and r.json()["ok"], "Coze ASR 配置即测通过", r.text)
     r = client.post(f"/api/admin/providers/{tts_pid}/test", headers=H)
     expect(r.status_code == 200 and r.json()["ok"], "Coze TTS 配置即测通过", r.text)
+    preview = r.json().get("detail") or {}
+    expect(preview.get("audio_mime") == "audio/mpeg"
+           and base64.b64decode(preview.get("audio_base64", "")) == b"FAKE-MP3",
+           "配置即测返回可试听音频（base64 + MIME）", str(preview)[:200])
+    expect(preview.get("audio_filename") == "tts-test.mp3", "试听音频带下载文件名", str(preview)[:200])
 
     print("\n== Coze 风格对外路径（/v1/audio/*）==")
     # 路由确实注册（OpenAPI 里可见）
