@@ -48,6 +48,10 @@ class ProviderTypeSpec:
     setting_fields: list[dict] = field(default_factory=list)
     # 额外说明，展示在表单顶部
     hint: str = ""
+    # 该厂商是否支持从上游拉取音色列表（如 Coze 的 listVoice）
+    supports_voices: bool = False
+    # 「默认音色」写入 Provider.settings 的字段名（前端据此回填/选择）
+    voice_field: str = ""
 
 
 @dataclass
@@ -124,6 +128,8 @@ def service_meta() -> list[dict]:
                     "fields": t.fields,
                     "setting_fields": t.setting_fields,
                     "hint": t.hint,
+                    "supports_voices": t.supports_voices,
+                    "voice_field": t.voice_field,
                 }
                 for t in s.provider_types
             ],

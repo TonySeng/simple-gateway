@@ -470,6 +470,7 @@
                autocomplete="off" />
       </div>`).join("");
 
+    const canPickVoice = serviceKey === "tts" && !!spec.supports_voices && !!spec.voice_field;
     const settingFields = (spec.setting_fields || []).map((f) => {
       const text = settingText(settings[f.name]);
       const corrupted = text.trim() === "[object Object]";
@@ -477,10 +478,21 @@
       const ctrl = f.json
         ? `<textarea name="set_${esc(f.name)}" rows="4" spellcheck="false" placeholder="${esc(f.placeholder || "")}">${esc(text)}</textarea>`
         : `<input name="set_${esc(f.name)}" value="${esc(text)}" placeholder="${esc(f.placeholder || "")}" />`;
+      // 支持音色列表的厂商：在默认音色字段下加「获取音色列表」入口
+      const picker = canPickVoice && f.name === spec.voice_field ? `
+        <div class="voice-picker" style="margin-top:6px">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn-ghost btn-sm" id="fetch-voices">获取音色列表</button>
+            <span class="small muted" id="voice-status">从上游拉取可选音色，点选后自动填入上方</span>
+          </div>
+          <select id="voice-list" class="hidden" style="margin-top:8px;width:100%"></select>
+          <div id="voice-error" class="small" style="color:var(--err);margin-top:6px"></div>
+        </div>` : "";
       return `
       <div class="field">
         <span>${esc(f.label)}</span>
         ${ctrl}
+        ${picker}
         ${corrupted ? '<div class="hint" style="color:var(--err)">⚠ 该字段曾被旧版后台写坏（值为 [object Object]），请重新填写 JSON 后再保存，直接保存会被拦截。</div>' : ""}
       </div>`;
     }).join("");
@@ -540,6 +552,48 @@
     modal(providerFormHtml(p, serviceKey, opts));
     $("#modal-root #x").onclick = closeModal;
     $("#modal-root #cancel").onclick = closeModal;
+
+    // 获取上游音色列表：已保存厂商直接用其凭证；草稿则带当前表单凭证/设置
+    const fetchVoicesBtn = $("#modal-root #fetch-voices");
+    if (fetchVoicesBtn) fetchVoicesBtn.onclick = async () => {
+      const root = $("#modal-root");
+      const val = (n) => { const el = root.querySelector(`[name="${n}"]`); return el ? el.value : ""; };
+      const typeName = val("type");
+      const head = root.querySelector("#voice-status");
+      const errBox = root.querySelector("#voice-error");
+      const select = root.querySelector("#voice-list");
+      head.textContent = "正在拉取…";
+      errBox.textContent = "";
+      select.classList.add("hidden");
+
+      const body = { type: typeName, settings: {}, credentials: {} };
+      const curSpec = typeSpec(serviceKey, typeName) || { fields: [], setting_fields: [] };
+      (curSpec.setting_fields || []).forEach((f) => {
+        const v = val("set_" + f.name).trim();
+        if (v) body.settings[f.name] = v;
+      });
+      (curSpec.fields || []).forEach((f) => {
+        const v = val("cred_" + f.name).trim();
+        if (v) body.credentials[f.name] = v; // 草稿：明文；已保存且留空则由后端用库内凭证
+      });
+      const providerId = isEdit && p.id ? p.id : "draft";
+      try {
+        const r = await api(`/api/admin/providers/${providerId}/fetch-voices`, "POST", body);
+        if (!r.ok) { head.textContent = ""; errBox.textContent = r.message; return; }
+        if (!r.voices.length) { head.textContent = "上游返回 0 个音色，请确认 PAT 权限"; return; }
+        const vf = r.voice_field || "voice_id";
+        select.innerHTML = `<option value="">— 选择音色（共 ${r.count} 个）—</option>` +
+          r.voices.map((v) => `<option value="${esc(v.id)}">${esc(v.label)}${v.language ? " · " + esc(v.language) : ""}${v.is_system_voice ? "（系统）" : ""}</option>`).join("");
+        select.classList.remove("hidden");
+        head.textContent = `${r.message}${r.has_more ? "（仅显示第一页，可到后台接口按页拉取）" : ""}`;
+        select.onchange = () => {
+          if (!select.value) return;
+          const input = root.querySelector(`[name="set_${vf}"]`);
+          if (input) { input.value = select.value; input.focus(); }
+          toast("已填入默认音色：" + select.value);
+        };
+      } catch (e) { head.textContent = ""; errBox.textContent = e.message; }
+    };
 
     // 切换厂商类型时重建表单；保留用户已填的通用字段（名称/权重/开关等）
     const typeSel = $('#modal-root select[name="type"]');
@@ -654,7 +708,10 @@
                <div class="hint">只验证上传建单与签名；返回的 orderId 可用于 /v1/asr/result 查全文。</div>`}`
         : isTts ? `
           <div class="field"><span>合成文本（可选）</span><input name="text" placeholder="留空用内置测试文本" /></div>
-          <div class="field"><span>发音人 vcn（可选）</span><input name="voice" placeholder="留空用厂商配置默认值" /></div>`
+          <div class="field"><span>发音人 vcn（可选）</span><input name="voice" placeholder="留空用厂商配置默认值" /></div>
+          ${spec && spec.supports_voices ? `<div class="field"><span>音色列表</span>
+            <button type="button" class="btn-ghost btn-sm" id="test-voices">获取音色列表</button>
+            <div id="test-voices-result" style="margin-top:8px"></div></div>` : ""}`
         : `<div class="hint-box">将请求上游「模型列表」接口（OpenAI 风格），返回模型数量即视为连通。</div>`}
         <div id="test-result"></div>
       </div>
@@ -664,6 +721,22 @@
       </div>`);
     $("#modal-root #x").onclick = closeModal;
     $("#modal-root #cancel").onclick = closeModal;
+    const testVoicesBtn = $("#modal-root #test-voices");
+    if (testVoicesBtn) testVoicesBtn.onclick = async () => {
+      const box = $("#modal-root #test-voices-result");
+      box.innerHTML = '<div class="small muted">正在拉取…</div>';
+      try {
+        const r = await api(`/api/admin/providers/${p.id}/fetch-voices`, "POST", {});
+        if (!r.ok) { box.innerHTML = `<div class="hint-box" style="color:var(--err)">${esc(r.message)}</div>`; return; }
+        if (!r.voices.length) { box.innerHTML = '<div class="small muted">上游返回 0 个音色</div>'; return; }
+        box.innerHTML = `<div class="section-title">共 ${r.count} 个音色${r.has_more ? "（第一页）" : ""}</div>
+          <div class="table-wrap" style="max-height:220px;overflow:auto;margin-top:6px"><table>
+          <thead><tr><th>ID</th><th>名称</th><th>语言</th></tr></thead><tbody>
+          ${r.voices.slice(0, 100).map((v) => `<tr><td class="mono">${esc(v.id)}</td><td>${esc(v.label)}</td><td>${esc(v.language || "-")}</td></tr>`).join("")}
+          </tbody></table></div>
+          <div class="small muted" style="margin-top:6px">默认音色请到厂商配置的「默认音色 ID」中填写或在配置表单里点选。</div>`;
+      } catch (e) { box.innerHTML = `<div class="hint-box" style="color:var(--err)">${esc(e.message)}</div>`; }
+    };
     $("#modal-root #run").onclick = async () => {
       const root = $("#modal-root");
       const box = $("#test-result", root);

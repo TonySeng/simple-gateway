@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.models import Provider
 from app.core.registry import ServiceSpec, register_service
+from app.services.tts.admin import fetch_router
 from app.services.tts.providers import close_coze_client
 from app.services.tts.routing import PROVIDER_TYPE_SPECS, get_instance, invalidate, missing_credentials
 from app.services.tts.router import audio_router, router
@@ -67,6 +68,7 @@ register_service(
         provider_types=PROVIDER_TYPE_SPECS,
         router=router,
         extra_routers=[audio_router],
+        admin_routers=[fetch_router],
         test_provider=test_provider,
         invalidate=invalidate,
         usage_units="字符",

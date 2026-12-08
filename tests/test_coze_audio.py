@@ -85,6 +85,8 @@ def coze_handler(request: httpx.Request) -> httpx.Response:
         )
     if path.endswith("/audio/voices"):
         STATE["voice_calls"].append(request)
+        if request.headers.get("authorization") != "Bearer coze-pat-test":
+            return httpx.Response(200, json={"code": 4100, "msg": "invalid token"})
         if STATE["error"]:
             return httpx.Response(200, json={"code": 4100, "msg": "invalid token"})
         return httpx.Response(200, json={
@@ -288,5 +290,50 @@ with client:
     r = client.get("/api/admin/logs", headers=H, params={"limit": 100})
     endpoints = [row.get("endpoint") for row in r.json().get("items", [])]
     expect("/v1/audio/speech" in endpoints, "调用日志记录 Coze 风格路径", str(endpoints[:20]))
+
+    print("\n== 后台管理端音色列表 ==")
+    # 元数据标记能力，前端据此显示「获取音色列表」按钮
+    r = client.get("/api/admin/services", headers=H)
+    tts_specs = {t["type"]: t for s in r.json()["services"] if s["key"] == "tts"
+                 for t in s["provider_types"]}
+    expect(tts_specs.get("coze", {}).get("supports_voices") is True,
+           "TTS 元数据标记 Coze 支持音色列表", str(tts_specs.get("coze")))
+    expect(tts_specs.get("coze", {}).get("voice_field") == "voice_id",
+           "TTS 元数据标记默认音色字段为 voice_id")
+    expect(tts_specs.get("iflytek", {}).get("supports_voices") is False,
+           "讯飞未标记音色列表能力")
+
+    # 已保存厂商：用库内凭证拉取
+    r = client.post(f"/api/admin/providers/{tts_pid}/fetch-voices", headers=H, json={})
+    expect(r.status_code == 200 and r.json()["ok"] and r.json()["count"] == 1,
+           "管理端从已保存厂商拉取音色成功", r.text[:200])
+    expect(r.json()["voices"][0]["id"] == "7426720361733046281"
+           and r.json()["voices"][0]["label"] == "柔美女友",
+           "音色 id/名称归一映射正确", r.text[:200])
+    expect(r.json()["voice_field"] == "voice_id", "返回默认音色字段名", r.text[:200])
+
+    # 草稿配置：带表单里的凭证/设置直接拉取
+    r = client.post("/api/admin/providers/draft/fetch-voices", headers=H, json={
+        "type": "coze",
+        "credentials": {"access_token": "coze-pat-test"},
+        "settings": {"base_url": "https://api.coze.cn"},
+    })
+    expect(r.status_code == 200 and r.json()["ok"] and r.json()["count"] == 1,
+           "草稿配置可直接拉取音色（无需先保存）", r.text[:200])
+
+    # 不支持的厂商：明确提示而非空列表
+    r = client.post("/api/admin/providers/draft/fetch-voices", headers=H, json={
+        "type": "iflytek", "credentials": {"app_id": "x", "api_password": "y"},
+    })
+    expect(r.status_code == 200 and r.json()["ok"] is False
+           and "不支持" in r.json()["message"],
+           "不支持音色列表的厂商给出明确提示", r.text[:200])
+
+    # 凭证错误：向上透传上游错误
+    r = client.post("/api/admin/providers/draft/fetch-voices", headers=H, json={
+        "type": "coze", "credentials": {"access_token": "bad-pat"},
+    })
+    expect(r.status_code == 200 and r.json()["ok"] is False,
+           "草稿凭证错误时返回 ok=false", r.text[:200])
 
 print(f"\n✅ 全部通过：{len(PASSED)} 项")

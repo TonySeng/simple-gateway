@@ -65,7 +65,8 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
              "placeholder": "https://api.coze.cn"},
             {"name": "speech_path", "label": "合成接口路径", "placeholder": "/v1/audio/speech"},
             {"name": "voices_path", "label": "音色列表路径", "placeholder": "/v1/audio/voices"},
-            {"name": "voice_id", "label": "默认音色 ID", "placeholder": "7426720361733046281（柔美女友）"},
+            {"name": "voice_id", "label": "默认音色 ID（可在下方下拉选择）",
+             "placeholder": "7426720361733046281（柔美女友）"},
             {"name": "audio_format", "label": "默认编码 wav/pcm/mp3/ogg_opus", "placeholder": "mp3"},
             {"name": "sample_rate", "label": "默认采样率", "placeholder": "24000"},
             {"name": "loudness_rate", "label": "默认音量增益 -50~100", "placeholder": "0"},
@@ -77,6 +78,8 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
         hint="PAT 需勾选 createSpeech、listVoice；input ≤1024 字节。"
              "请求中的 voice_id / audio_format / speed_ratio / sample_rate / loudness_rate / "
              "emotion / emotion_scale / context_texts 会覆盖这里的值。",
+        supports_voices=True,
+        voice_field="voice_id",
     ),
 ]
 
