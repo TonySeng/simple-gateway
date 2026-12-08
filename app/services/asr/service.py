@@ -44,6 +44,17 @@ async def test_provider(
     t0 = time.monotonic()
     try:
         inst = get_instance(provider)
+        # 部分本地 ASR（如 faster-whisper）会拒绝无语音的测试音频，
+        # 这类厂商可用 check() 提供轻量健康检验证明连通性与凭证有效性。
+        checker = getattr(inst, "check", None)
+        if callable(checker):
+            info = await checker()
+            return {
+                "ok": True,
+                "message": f"连接成功：{info}",
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "detail": {"health": info, "audio_bytes": len(audio)},
+            }
         result = await inst.submit(
             audio, filename, params.get("language") or "cn",
             int(params.get("duration") or wav_duration_seconds(audio) or 3), {},
@@ -72,8 +83,9 @@ register_service(
     ServiceSpec(
         key="asr",
         label="语音识别 ASR",
-        description="对接讯飞录音文件转写（标准版）、讯飞语音听写（流式版，60 秒内短音频）与扣子 Coze "
-                    "语音识别：上传音频创建订单，支持网关内轮询返回全文与分句时间戳，"
+        description="对接讯飞录音文件转写（标准版）、讯飞语音听写（流式版，60 秒内短音频）、扣子 Coze "
+                    "语音识别与服务端本地部署的 xiaoyou-asr-service（faster-whisper）："
+                    "上传音频创建订单，支持网关内轮询返回全文与分句时间戳，"
                     "也可只提交订单后用 orderId 单独查询。",
         endpoints=[
             {"method": "POST", "path": "/v1/audio/transcriptions", "summary": "音频转写（Coze 风格，multipart，默认推荐）"},

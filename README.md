@@ -13,7 +13,7 @@
                        │        ├── OCR 服务   /v1/ocr/*        ──▶ 腾讯/阿里/百度/讯飞/华为/火山  │
                        │        │                                  PaddleOCR / 通用 HTTP           │
                        │        ├── ASR 服务   /v1/asr/*        ──▶ 讯飞录音文件转写 / 语音听写  │
-                       │        │                                  Coze 语音识别                  │
+                       │        │   /v1/audio/transcriptions        Coze / 本地 faster-whisper     │
                        │        ├── TTS 服务   /v1/tts/*        ──▶ 讯飞在线语音合成（WebSocket） │
                        │        ├── LLM 服务   /v1/chat/completions                        │
                        │        │              /v1/messages           ──▶ OpenAI 兼容 / Anthropic │
@@ -46,9 +46,9 @@
 - 统一返回：全文 + 结构化区块（文本/bbox/polygon/置信度）+ 页数 + 字符数 + 耗时。
 - 自动降级：默认标记 → 权重大 → 优先级小，依次尝试；指定 `provider` 时失败不降级。
 
-**ASR 服务（讯飞录音文件转写 / 语音听写 / Coze）**
+**ASR 服务（讯飞录音文件转写 / 语音听写 / Coze / 本地 faster-whisper）**
 
-三种厂商类型共用 `/v1/asr/*` 接口，按 `provider` 或默认路由选择：
+四种厂商类型共用 `/v1/asr/*`（及 `/v1/audio/transcriptions`）接口，按 `provider` 或默认路由选择：
 
 - `iflytek` 录音文件转写（标准版）：上传音频建单（`signa = base64(HmacSHA1(MD5(appId+ts), SecretKey))`），
   支持文件流/外链。`wait=true` 时网关内轮询 `getResult` 返回全文 + 分句时间戳 + 角色；`wait=false`
@@ -60,6 +60,10 @@
   单次最长 60 秒、8k/16k 16bit 单声道（WAV 自动归一化），适合短音频即时识别；超长请用录音文件转写。
   网关同样生成 `iflydict-` 前缀 `order_id` 供 `/v1/asr/result` 查询（结果进程内短期缓存）。
 - `coze` 语音识别：PAT 鉴权、同步 multipart，`data.text` 映射为全文，详见「Coze 音频兼容」。
+- `xiaoyou` 本地 ASR：对接服务端本地 `xiaoyou-asr-service`（faster-whisper small/int8），
+  `x-api-key` 内部密钥鉴权、`POST /asr/transcribe` 同步返回全文与分句。网关生成 `xyasr-`
+  前缀 `order_id`，配置即测走 `/asr/health`（不消耗转写）。需与网关容器处于同一 Docker 网络
+  （生产为 `xiaoyou-net`，目标地址 `http://asr-service:51002`）。
 
 **TTS 服务（讯飞在线语音合成）**
 
@@ -211,7 +215,7 @@ curl -X POST http://localhost:8020/v1/ocr/recognize/file \
 - 腾讯云 `engine`：`general|general_basic`、`accurate|general_accurate`、`handwriting`、`idcard`、
   `bizlicense`、`bankcard`、`vin`、`plate`、`formula`、`table`、`waybill`。
 
-### ASR（录音文件转写 / 语音听写 / Coze）
+### ASR（录音文件转写 / 语音听写 / Coze / 本地 faster-whisper）
 
 对外路径默认采用 **Coze 官方风格**（`/v1/audio/transcriptions`、`/v1/audio/speech`、
 `/v1/audio/voices`），Coze 风格客户端可直接对接；旧路径 `/v1/asr/*`、`/v1/tts/*` 全部保留兼容。
@@ -232,6 +236,11 @@ curl -X POST http://localhost:8020/v1/audio/transcriptions/json \
 curl -X POST http://localhost:8020/v1/audio/transcriptions \
   -H "Authorization: Bearer $SG_KEY" \
   -F "file=@short.wav" -F "provider=iflytek_dictation"
+
+# 指定服务端本地 xiaoyou-asr-service（faster-whisper，无时长限制）
+curl -X POST http://localhost:8020/v1/audio/transcriptions \
+  -H "Authorization: Bearer $SG_KEY" \
+  -F "file=@meeting.wav" -F "provider=xiaoyou"
 
 # 只建单，之后按 order_id 查询
 curl -X POST http://localhost:8020/v1/asr/result \

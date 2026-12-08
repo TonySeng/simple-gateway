@@ -431,6 +431,155 @@ class CozeASRProvider(ASRProvider):
         return dict(data)
 
 
+class XiaoyouASRProvider(ASRProvider):
+    """小友本地 ASR 服务（xiaoyou-asr-service / faster-whisper）。
+
+    ``POST /asr/transcribe`` 用 ``x-api-key`` 内部密钥鉴权、multipart 上传音频，
+    一次请求即返回全文与分句（秒）。与 Coze 一样没有订单概念，这里在提交时
+    同步完成识别并生成 ``xyasr-`` 前缀 order_id，结果进程内短期缓存，
+    复用 /v1/asr/transcribe* 与 /v1/asr/result 的统一调用方式。
+    """
+
+    type = "xiaoyou"
+    label = "小友本地 ASR（faster-whisper）"
+    required_credentials = ("api_key",)
+
+    def __init__(self, provider: Provider):
+        super().__init__(provider)
+        self.api_key = str(self._cred("api_key") or "")
+        base = str(self.settings.get("base_url") or "http://asr-service:51002").rstrip("/")
+        self.transcribe_url = base + "/" + str(
+            self.settings.get("transcribe_path") or "/asr/transcribe"
+        ).lstrip("/")
+        self.health_url = base + "/" + str(
+            self.settings.get("health_path") or "/asr/health"
+        ).lstrip("/")
+        self.file_field = str(self.settings.get("file_field") or "file")
+        self.max_bytes = int(self.settings.get("max_audio_mb") or 600) * 1024 * 1024
+        self.timeout_sec = float(self.settings.get("timeout_sec") or 300)
+        self._orders: dict[str, dict] = {}
+        self._order_keys: list[str] = []
+
+    def _timeout(self) -> httpx.Timeout:
+        # CPU 推理长音频可能远超默认 120s，但连接阶段仍需快速失败
+        return httpx.Timeout(self.timeout_sec, connect=10)
+
+    def _check(self, js: dict) -> None:
+        code = str(js.get("code", 0))
+        if code in ("0", "", "None"):
+            return
+        raise RuntimeError(f"小友本地 ASR 返回错误：{js.get('message') or '未知错误'}（code={code}）")
+
+    async def check(self) -> str:
+        """配置即测走健康检查：本地服务会拒绝无语音的正弦波测试音频。"""
+        resp = await self._request(
+            "GET", self.health_url,
+            headers={"x-api-key": self.api_key}, timeout=self._timeout(),
+        )
+        try:
+            js = resp.json()
+        except ValueError as e:
+            raise RuntimeError(f"小友本地 ASR 健康检查返回非 JSON：{e}") from e
+        self._check(js)
+        data = js.get("data") or {}
+        if not data.get("model_loaded"):
+            raise RuntimeError("小友本地 ASR 模型尚未加载完成，请稍后重试")
+        model = data.get("model_size") or data.get("model") or "unknown"
+        version = data.get("version") or "?"
+        return f"模型 {model} 已加载（服务版本 {version}）"
+
+    def _remember(self, data: dict) -> str:
+        order_id = f"xyasr-{uuid.uuid4().hex}"
+        self._orders[order_id] = dict(data)
+        self._order_keys.append(order_id)
+        while len(self._order_keys) > 500:
+            old = self._order_keys.pop(0)
+            self._orders.pop(old, None)
+        return order_id
+
+    async def submit(
+        self,
+        audio: bytes | None,
+        filename: str,
+        language: str,
+        duration: int,
+        options: dict[str, Any],
+    ) -> dict:
+        options = options or {}
+        if audio is None:
+            url = options.get("audio_url") or _extra_params(self.settings).get("audio_url")
+            if not url:
+                raise ValueError("小友本地 ASR 需要提供音频文件或 audio_url")
+            resp = await self._request("GET", str(url), timeout=self._timeout())
+            audio = resp.content
+        if not audio:
+            raise ValueError("音频文件为空")
+        if len(audio) > self.max_bytes:
+            raise ValueError(f"音频超过小友本地 ASR 单文件 {self.max_bytes // 1024 // 1024}MB 上限")
+
+        name = filename or "audio.wav"
+        if "." not in name:
+            name += ".wav"
+        try:
+            resp = await self._request(
+                "POST", self.transcribe_url,
+                headers={"x-api-key": self.api_key},
+                files={self.file_field: (name, bytes(audio), "application/octet-stream")},
+                timeout=self._timeout(),
+            )
+            js = resp.json()
+        except ValueError as e:
+            raise RuntimeError(f"小友本地 ASR 返回非 JSON：{e}") from e
+        self._check(js)
+        data = js.get("data") or {}
+        text = str(data.get("text") or "")
+        segments: list[dict] = []
+        for seg in data.get("segments") or []:
+            if not isinstance(seg, dict):
+                continue
+            try:
+                start_ms = int(float(seg.get("start") or 0) * 1000)
+                end_ms = int(float(seg.get("end") or 0) * 1000)
+            except (TypeError, ValueError):
+                start_ms = end_ms = 0
+            segments.append({
+                "text": str(seg.get("text") or ""),
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "speaker": str(seg.get("speaker") or ""),
+            })
+        payload = {
+            "status": 4,
+            "text": text,
+            "segments": segments,
+            "fail_type": 0,
+            "estimate_ms": 0,
+            "raw": js,
+        }
+        order_id = self._remember(payload)
+        return {
+            "order_id": order_id,
+            "estimate_ms": 0,
+            "text": text,
+            "status": 4,
+            "raw": js,
+        }
+
+    async def query(
+        self,
+        order_id: str,
+        result_type: str,
+        options: dict[str, Any] | None = None,
+    ) -> dict:
+        data = self._orders.get(str(order_id))
+        if data is None:
+            raise RuntimeError(
+                "小友本地 ASR 为同步接口，结果仅在本次进程内短期保留；"
+                "请重新提交音频，或在提交后立即用该 order_id 查询"
+            )
+        return dict(data)
+
+
 class IflytekDictationASRProvider(ASRProvider):
     """讯飞「语音听写（流式版）」WebSocket 适配器。
 

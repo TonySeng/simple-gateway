@@ -14,6 +14,7 @@ from app.services.asr.providers import (
     CozeASRProvider,
     IflytekASRProvider,
     IflytekDictationASRProvider,
+    XiaoyouASRProvider,
 )
 
 logger = logging.getLogger("gateway.asr")
@@ -22,6 +23,7 @@ PROVIDER_CLASSES: dict[str, type[ASRProvider]] = {
     "iflytek": IflytekASRProvider,
     "iflytek_dictation": IflytekDictationASRProvider,
     "coze": CozeASRProvider,
+    "xiaoyou": XiaoyouASRProvider,
 }
 
 PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
@@ -98,6 +100,28 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
         ],
         hint="PAT 需勾选 createTranscription 权限；音频 ≤10MB、时长 <30 分钟。"
              "官方正文与 curl 示例对文件字段名描述不一致，默认 file，可用 file_field 改为 body。",
+    ),
+    ProviderTypeSpec(
+        type="xiaoyou",
+        label="小友本地 ASR（faster-whisper）",
+        description="对接服务端本地部署的 xiaoyou-asr-service（faster-whisper small/int8）："
+                    "x-api-key 鉴权、multipart 同步转写，返回全文与分句时间戳。"
+                    "网关包装成订单语义，支持 wait=false 后用 order_id 查询。",
+        fields=[
+            {"name": "api_key", "label": "内部调用密钥（x-api-key）", "secret": True,
+             "required": True, "placeholder": "服务容器 ASR_API_KEY 环境变量"},
+        ],
+        setting_fields=[
+            {"name": "base_url", "label": "服务根地址",
+             "placeholder": "http://asr-service:51002（与网关同 Docker 网络）"},
+            {"name": "transcribe_path", "label": "转写接口路径", "placeholder": "/asr/transcribe"},
+            {"name": "health_path", "label": "健康检查路径", "placeholder": "/asr/health"},
+            {"name": "file_field", "label": "multipart 文件字段名", "placeholder": "file"},
+            {"name": "max_audio_mb", "label": "音频大小上限（MB）", "placeholder": "600"},
+            {"name": "timeout_sec", "label": "转写超时（秒，CPU 推理建议 300）", "placeholder": "300"},
+        ],
+        hint="网关容器需与 ASR 容器处于同一 Docker 网络（本生产为 xiaoyou-net），"
+             "否则请用双方可达的地址。配置即测走 /asr/health，不消耗转写额度。",
     ),
 ]
 

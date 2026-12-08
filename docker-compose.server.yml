@@ -25,6 +25,10 @@ services:
       SG_PROXY_TIMEOUT: "120"
     volumes:
       - gateway-data:/app/data
+    # 同时接入默认网络与本地 ASR 服务网络，才能以 asr-service:51002 访问 faster-whisper
+    networks:
+      - default
+      - xiaoyou-net
     depends_on:
       postgres:
         condition: service_healthy
@@ -55,3 +59,8 @@ services:
 volumes:
   gateway-data:
   postgres-data:
+
+# 本地 ASR（xiaoyou-asr-service）所在网络，需预先由该服务创建
+networks:
+  xiaoyou-net:
+    external: true
