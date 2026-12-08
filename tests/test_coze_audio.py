@@ -301,7 +301,11 @@ with client:
     expect(tts_specs.get("coze", {}).get("voice_field") == "voice_id",
            "TTS 元数据标记默认音色字段为 voice_id")
     expect(tts_specs.get("iflytek", {}).get("supports_voices") is False,
-           "讯飞未标记音色列表能力")
+           "讯飞未标记上游音色列表能力")
+    expect(tts_specs.get("iflytek", {}).get("voice_field") == "voice",
+           "讯飞默认音色字段为 voice")
+    expect(len(tts_specs.get("iflytek", {}).get("builtin_voices", [])) == 5,
+           "讯飞 5 个内置发音人随元数据下发")
 
     # 已保存厂商：用库内凭证拉取
     r = client.post(f"/api/admin/providers/{tts_pid}/fetch-voices", headers=H, json={})
@@ -310,6 +314,7 @@ with client:
     expect(r.json()["voices"][0]["id"] == "7426720361733046281"
            and r.json()["voices"][0]["label"] == "柔美女友",
            "音色 id/名称归一映射正确", r.text[:200])
+    expect(r.json()["voices"][0]["source"] == "upstream", "Coze 音色标记为上游来源", r.text[:200])
     expect(r.json()["voice_field"] == "voice_id", "返回默认音色字段名", r.text[:200])
 
     # 草稿配置：带表单里的凭证/设置直接拉取
@@ -321,13 +326,34 @@ with client:
     expect(r.status_code == 200 and r.json()["ok"] and r.json()["count"] == 1,
            "草稿配置可直接拉取音色（无需先保存）", r.text[:200])
 
-    # 不支持的厂商：明确提示而非空列表
+    # 无上游列表接口的厂商：返回内置音色而非报错
     r = client.post("/api/admin/providers/draft/fetch-voices", headers=H, json={
         "type": "iflytek", "credentials": {"app_id": "x", "api_password": "y"},
     })
-    expect(r.status_code == 200 and r.json()["ok"] is False
-           and "不支持" in r.json()["message"],
-           "不支持音色列表的厂商给出明确提示", r.text[:200])
+    expect(r.status_code == 200 and r.json()["ok"] and r.json()["count"] == 5,
+           "讯飞草稿返回 5 个内置发音人", r.text[:200])
+    expect({v["id"] for v in r.json()["voices"]} == {
+        "x4_xiaoyan", "x4_yezi", "aisjiuxu", "aisjinger", "aisbabyxu"},
+        "内置发音人 vcn 清单正确", r.text[:200])
+    expect(all(v["source"] == "builtin" for v in r.json()["voices"]),
+           "内置音色来源标记正确", r.text[:200])
+
+    # 手动添加的音色：合并进列表，且可覆盖同名内置音色
+    r = client.post("/api/admin/providers/draft/fetch-voices", headers=H, json={
+        "type": "iflytek",
+        "settings": {"voices": [
+            {"id": "custom_voice_1", "name": "我的音色", "language": "方言"},
+            {"id": "x4_xiaoyan", "name": "自定义小燕", "language": "普通话"},
+        ]},
+    })
+    expect(r.status_code == 200 and r.json()["ok"] and r.json()["count"] == 6,
+           "手动添加音色合并进列表且按 id 去重", r.text[:200])
+    by_id = {v["id"]: v for v in r.json()["voices"]}
+    expect(by_id.get("custom_voice_1", {}).get("source") == "custom"
+           and by_id.get("custom_voice_1", {}).get("label") == "我的音色",
+           "手动音色保留名称与来源", r.text[:200])
+    expect(by_id.get("x4_xiaoyan", {}).get("label") == "自定义小燕",
+           "手动音色覆盖同名内置音色", r.text[:200])
 
     # 凭证错误：向上透传上游错误
     r = client.post("/api/admin/providers/draft/fetch-voices", headers=H, json={

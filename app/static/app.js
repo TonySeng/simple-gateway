@@ -470,7 +470,7 @@
                autocomplete="off" />
       </div>`).join("");
 
-    const canPickVoice = serviceKey === "tts" && !!spec.supports_voices && !!spec.voice_field;
+    const canPickVoice = serviceKey === "tts" && !!spec.voice_field;
     const settingFields = (spec.setting_fields || []).map((f) => {
       const text = settingText(settings[f.name]);
       const corrupted = text.trim() === "[object Object]";
@@ -478,21 +478,39 @@
       const ctrl = f.json
         ? `<textarea name="set_${esc(f.name)}" rows="4" spellcheck="false" placeholder="${esc(f.placeholder || "")}">${esc(text)}</textarea>`
         : `<input name="set_${esc(f.name)}" value="${esc(text)}" placeholder="${esc(f.placeholder || "")}" />`;
-      // 支持音色列表的厂商：在默认音色字段下加「获取音色列表」入口
-      const picker = canPickVoice && f.name === spec.voice_field ? `
-        <div class="voice-picker" style="margin-top:6px">
+      // 默认音色控件：下拉显示音色名称，隐藏 input 保存 ID / vcn
+      if (canPickVoice && f.name === spec.voice_field) {
+        return `
+      <div class="field">
+        <span>${esc(f.label)}</span>
+        <input type="hidden" name="set_${esc(f.name)}" value="${esc(text)}" />
+        <select id="voice-name-select" style="width:100%"></select>
+        <div class="hint">下拉按<b>名称</b>选择，保存的是音色 ID / vcn；也可直接手动输入任意 ID。</div>
+        <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+          <input id="voice-manual-id" placeholder="手动输入音色 ID / vcn" style="flex:1;min-width:160px" />
+          <button type="button" class="btn-ghost btn-sm" id="voice-use-manual">使用此 ID</button>
+        </div>
+        <div class="voice-picker" style="margin-top:8px">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button type="button" class="btn-ghost btn-sm" id="fetch-voices">获取音色列表</button>
-            <span class="small muted" id="voice-status">从上游拉取可选音色，点选后自动填入上方</span>
+            <button type="button" class="btn-ghost btn-sm" id="add-voice">手动添加音色</button>
+            <span class="small muted" id="voice-status">内置音色可直接选择；上游音色需先拉取</span>
           </div>
-          <select id="voice-list" class="hidden" style="margin-top:8px;width:100%"></select>
+          <div id="voice-add-box" class="hidden" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input id="voice-add-name" placeholder="音色名称，如 讯飞小燕" style="flex:1;min-width:140px" />
+            <input id="voice-add-id" placeholder="音色 ID / vcn" style="flex:1;min-width:140px" />
+            <input id="voice-add-lang" placeholder="语言（可选）" style="width:110px" />
+            <button type="button" class="btn-ghost btn-sm" id="voice-add-confirm">添加</button>
+          </div>
           <div id="voice-error" class="small" style="color:var(--err);margin-top:6px"></div>
-        </div>` : "";
+        </div>
+        ${corrupted ? '<div class="hint" style="color:var(--err)">⚠ 该字段曾被旧版后台写坏（值为 [object Object]），请重新填写实际 ID 后再保存。</div>' : ""}
+      </div>`;
+      }
       return `
       <div class="field">
         <span>${esc(f.label)}</span>
         ${ctrl}
-        ${picker}
         ${corrupted ? '<div class="hint" style="color:var(--err)">⚠ 该字段曾被旧版后台写坏（值为 [object Object]），请重新填写 JSON 后再保存，直接保存会被拦截。</div>' : ""}
       </div>`;
     }).join("");
@@ -553,47 +571,111 @@
     $("#modal-root #x").onclick = closeModal;
     $("#modal-root #cancel").onclick = closeModal;
 
-    // 获取上游音色列表：已保存厂商直接用其凭证；草稿则带当前表单凭证/设置
-    const fetchVoicesBtn = $("#modal-root #fetch-voices");
-    if (fetchVoicesBtn) fetchVoicesBtn.onclick = async () => {
-      const root = $("#modal-root");
-      const val = (n) => { const el = root.querySelector(`[name="${n}"]`); return el ? el.value : ""; };
-      const typeName = val("type");
-      const head = root.querySelector("#voice-status");
-      const errBox = root.querySelector("#voice-error");
-      const select = root.querySelector("#voice-list");
-      head.textContent = "正在拉取…";
-      errBox.textContent = "";
-      select.classList.add("hidden");
+    // 音色选择：名称展示 / ID 保存；来源 = 内置 + 手动添加 + 上游拉取
+    const voiceRoot = $("#modal-root");
+    const voiceNameSel = voiceRoot.querySelector("#voice-name-select");
+    if (voiceNameSel) {
+      const val = (n) => { const el = voiceRoot.querySelector(`[name="${n}"]`); return el ? el.value : ""; };
+      const vf = (typeSpec(serviceKey, val("type")) || {}).voice_field || "voice_id";
+      const hiddenVoice = voiceRoot.querySelector(`[name="set_${vf}"]`);
+      const head = voiceRoot.querySelector("#voice-status");
+      const errBox = voiceRoot.querySelector("#voice-error");
+      const manualInput = voiceRoot.querySelector("#voice-manual-id");
+      let fetchedVoices = [];
 
-      const body = { type: typeName, settings: {}, credentials: {} };
-      const curSpec = typeSpec(serviceKey, typeName) || { fields: [], setting_fields: [] };
-      (curSpec.setting_fields || []).forEach((f) => {
-        const v = val("set_" + f.name).trim();
-        if (v) body.settings[f.name] = v;
-      });
-      (curSpec.fields || []).forEach((f) => {
-        const v = val("cred_" + f.name).trim();
-        if (v) body.credentials[f.name] = v; // 草稿：明文；已保存且留空则由后端用库内凭证
-      });
-      const providerId = isEdit && p.id ? p.id : "draft";
-      try {
-        const r = await api(`/api/admin/providers/${providerId}/fetch-voices`, "POST", body);
-        if (!r.ok) { head.textContent = ""; errBox.textContent = r.message; return; }
-        if (!r.voices.length) { head.textContent = "上游返回 0 个音色，请确认 PAT 权限"; return; }
-        const vf = r.voice_field || "voice_id";
-        select.innerHTML = `<option value="">— 选择音色（共 ${r.count} 个）—</option>` +
-          r.voices.map((v) => `<option value="${esc(v.id)}">${esc(v.label)}${v.language ? " · " + esc(v.language) : ""}${v.is_system_voice ? "（系统）" : ""}</option>`).join("");
-        select.classList.remove("hidden");
-        head.textContent = `${r.message}${r.has_more ? "（仅显示第一页，可到后台接口按页拉取）" : ""}`;
-        select.onchange = () => {
-          if (!select.value) return;
-          const input = root.querySelector(`[name="set_${vf}"]`);
-          if (input) { input.value = select.value; input.focus(); }
-          toast("已填入默认音色：" + select.value);
-        };
-      } catch (e) { head.textContent = ""; errBox.textContent = e.message; }
-    };
+      const customVoices = () => {
+        const raw = val("set_voices").trim();
+        if (!raw) return [];
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (e) { return []; }
+      };
+      const refreshVoiceSelect = () => {
+        const cur = hiddenVoice ? hiddenVoice.value : "";
+        const byId = new Map();
+        (fetchedVoices || []).forEach((v) => byId.set(v.id, { id: v.id, name: v.label, language: v.language }));
+        const curSpec = typeSpec(serviceKey, val("type")) || {};
+        (curSpec.builtin_voices || []).forEach((v) => {
+          const id = v.id || v.vcn;
+          if (id && !byId.has(id)) byId.set(id, { id, name: v.name || v.label, language: v.language });
+        });
+        customVoices().forEach((v) => {
+          const id = v.id || v.vcn;
+          if (id) byId.set(id, { id, name: v.name || v.label || id, language: v.language });
+        });
+        if (cur && !byId.has(cur)) byId.set(cur, { id: cur, name: "当前配置：" + cur });
+        const rows = [...byId.values()];
+        voiceNameSel.innerHTML = `<option value="">— 未设置（留空用厂商默认）—</option>` +
+          rows.map((v) => `<option value="${esc(v.id)}">${esc(v.name || v.id)}${v.language ? " · " + esc(v.language) : ""}</option>`).join("");
+        voiceNameSel.value = cur;
+      };
+      voiceNameSel.onchange = () => { if (hiddenVoice) hiddenVoice.value = voiceNameSel.value; };
+      voiceRoot.querySelector("#voice-use-manual").onclick = () => {
+        const id = (manualInput.value || "").trim();
+        if (!id) { toast("请先填写音色 ID / vcn", "err"); return; }
+        if (hiddenVoice) hiddenVoice.value = id;
+        refreshVoiceSelect();
+        toast("已设为默认音色：" + id);
+      };
+
+      const fetchVoices = async (silent) => {
+        const typeName = val("type");
+        const body = { type: typeName, settings: {}, credentials: {} };
+        const curSpec = typeSpec(serviceKey, typeName) || { fields: [], setting_fields: [] };
+        (curSpec.setting_fields || []).forEach((f) => {
+          const v = val("set_" + f.name).trim();
+          if (v) body.settings[f.name] = v;
+        });
+        (curSpec.fields || []).forEach((f) => {
+          const v = val("cred_" + f.name).trim();
+          if (v) body.credentials[f.name] = v; // 草稿：明文；已保存且留空则由后端用库内凭证
+        });
+        if (!silent) { head.textContent = "正在拉取…"; errBox.textContent = ""; }
+        try {
+          const providerId = isEdit && p.id ? p.id : "draft";
+          const r = await api(`/api/admin/providers/${providerId}/fetch-voices`, "POST", body);
+          if (!r.ok) {
+            if (!silent) { head.textContent = ""; errBox.textContent = r.message; }
+            return false;
+          }
+          fetchedVoices = r.voices || [];
+          refreshVoiceSelect();
+          head.textContent = `${r.message}${r.has_more ? "（仅第一页）" : ""}`;
+          return true;
+        } catch (e) {
+          if (!silent) { head.textContent = ""; errBox.textContent = e.message; }
+          return false;
+        }
+      };
+      voiceRoot.querySelector("#fetch-voices").onclick = () => fetchVoices(false);
+
+      const addBox = voiceRoot.querySelector("#voice-add-box");
+      voiceRoot.querySelector("#add-voice").onclick = () => addBox.classList.toggle("hidden");
+      voiceRoot.querySelector("#voice-add-confirm").onclick = () => {
+        const name = (voiceRoot.querySelector("#voice-add-name").value || "").trim();
+        const id = (voiceRoot.querySelector("#voice-add-id").value || "").trim();
+        const language = (voiceRoot.querySelector("#voice-add-lang").value || "").trim();
+        if (!name || !id) { toast("音色名称与 ID / vcn 都要填写", "err"); return; }
+        const list = customVoices();
+        const existing = list.find((v) => (v.id || v.vcn) === id);
+        if (existing) { existing.name = name; if (language) existing.language = language; }
+        else list.push({ id, name, ...(language ? { language } : {}) });
+        const area = voiceRoot.querySelector('[name="set_voices"]');
+        area.value = JSON.stringify(list, null, 2);
+        voiceRoot.querySelector("#voice-add-name").value = "";
+        voiceRoot.querySelector("#voice-add-id").value = "";
+        voiceRoot.querySelector("#voice-add-lang").value = "";
+        addBox.classList.add("hidden");
+        refreshVoiceSelect();
+        if (hiddenVoice) hiddenVoice.value = id;
+        toast("已添加音色：" + name + "（保存配置后生效）");
+      };
+
+      refreshVoiceSelect();
+      const curSpec = typeSpec(serviceKey, val("type")) || {};
+      if (isEdit && curSpec.supports_voices) fetchVoices(true); // Coze：打开表单时静默解析已保存 ID 对应的名称
+    }
 
     // 切换厂商类型时重建表单；保留用户已填的通用字段（名称/权重/开关等）
     const typeSel = $('#modal-root select[name="type"]');
@@ -645,11 +727,13 @@
           let parsed;
           try { parsed = JSON.parse(v); }
           catch (e) { toast(f.label + " 不是合法 JSON：" + e.message, "err"); return; }
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          if (f.array) {
+            if (!Array.isArray(parsed)) { toast(f.label + " 需要是 JSON 数组，例如 [...]", "err"); return; }
+          } else if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
             toast(f.label + " 需要是 JSON 对象，例如 {\"category\":\"\"}", "err");
             return;
           }
-          settings[f.name] = parsed;         // 存回对象，而不是一整串 JSON 文本
+          settings[f.name] = parsed;         // 存回对象/数组，而不是一整串 JSON 文本
         } else {
           settings[f.name] = v;
         }
@@ -708,8 +792,8 @@
                <div class="hint">只验证上传建单与签名；返回的 orderId 可用于 /v1/asr/result 查全文。</div>`}`
         : isTts ? `
           <div class="field"><span>合成文本（可选）</span><input name="text" placeholder="留空用内置测试文本" /></div>
-          <div class="field"><span>发音人 vcn（可选）</span><input name="voice" placeholder="留空用厂商配置默认值" /></div>
-          ${spec && spec.supports_voices ? `<div class="field"><span>音色列表</span>
+          <div class="field"><span>发音人 / 音色（可选，填 ID 或 vcn）</span><input name="voice" placeholder="留空用厂商配置默认值" /></div>
+          ${spec && spec.voice_field ? `<div class="field"><span>音色列表</span>
             <button type="button" class="btn-ghost btn-sm" id="test-voices">获取音色列表</button>
             <div id="test-voices-result" style="margin-top:8px"></div></div>` : ""}`
         : `<div class="hint-box">将请求上游「模型列表」接口（OpenAI 风格），返回模型数量即视为连通。</div>`}
@@ -734,7 +818,7 @@
           <thead><tr><th>ID</th><th>名称</th><th>语言</th></tr></thead><tbody>
           ${r.voices.slice(0, 100).map((v) => `<tr><td class="mono">${esc(v.id)}</td><td>${esc(v.label)}</td><td>${esc(v.language || "-")}</td></tr>`).join("")}
           </tbody></table></div>
-          <div class="small muted" style="margin-top:6px">默认音色请到厂商配置的「默认音色 ID」中填写或在配置表单里点选。</div>`;
+          <div class="small muted" style="margin-top:6px">默认音色请到厂商配置的音色下拉里按名称选择，也可手动添加自定义音色。</div>`;
       } catch (e) { box.innerHTML = `<div class="hint-box" style="color:var(--err)">${esc(e.message)}</div>`; }
     };
     $("#modal-root #run").onclick = async () => {

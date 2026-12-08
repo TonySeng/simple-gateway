@@ -52,6 +52,8 @@ class ProviderTypeSpec:
     supports_voices: bool = False
     # 「默认音色」写入 Provider.settings 的字段名（前端据此回填/选择）
     voice_field: str = ""
+    # 内置音色（无上游列表接口时使用，如讯飞官方发音人）：[{id,name,language}]
+    builtin_voices: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -130,6 +132,7 @@ def service_meta() -> list[dict]:
                     "hint": t.hint,
                     "supports_voices": t.supports_voices,
                     "voice_field": t.voice_field,
+                    "builtin_voices": t.builtin_voices,
                 }
                 for t in s.provider_types
             ],

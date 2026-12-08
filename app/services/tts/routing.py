@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
@@ -17,6 +18,16 @@ PROVIDER_CLASSES: dict[str, type[TTSProvider]] = {
     "iflytek": IflytekTTSProvider,
     "coze": CozeTTSProvider,
 }
+
+# 讯飞官方基础发音人（截图来源：讯飞控制台「发音人列表 / 基础发音人」）。
+# 更多音色需要在讯飞控制台开通后手动添加到配置的「自定义音色」里。
+IFLYTEK_BUILTIN_VOICES: list[dict[str, str]] = [
+    {"id": "x4_xiaoyan", "name": "讯飞小燕", "language": "普通话"},
+    {"id": "x4_yezi", "name": "讯飞小露", "language": "普通话"},
+    {"id": "aisjiuxu", "name": "讯飞许久", "language": "普通话"},
+    {"id": "aisjinger", "name": "讯飞小婧", "language": "普通话"},
+    {"id": "aisbabyxu", "name": "讯飞许小宝", "language": "普通话"},
+]
 
 PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
     ProviderTypeSpec(
@@ -34,7 +45,9 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
         setting_fields=[
             {"name": "ws_url", "label": "WebSocket 地址（留空用官方域名）",
              "placeholder": "wss://tts-api.xfyun.cn/v2/tts"},
-            {"name": "voice", "label": "默认发音人 vcn", "placeholder": "xiaoyan"},
+            {"name": "voice", "label": "默认发音人（显示名称，保存 vcn）", "placeholder": "x4_xiaoyan"},
+            {"name": "voices", "label": "自定义音色（JSON 数组，可手动添加）", "json": True, "array": True,
+             "placeholder": '[{"id":"x4_xiaoyan","name":"讯飞小燕","language":"普通话"}]'},
             {"name": "aue", "label": "音频编码（raw/lame/opus/...）", "placeholder": "raw"},
             {"name": "auf", "label": "采样率", "placeholder": "audio/L16;rate=16000"},
             {"name": "speed", "label": "语速 0-100", "placeholder": "50"},
@@ -49,7 +62,10 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
         ],
         hint="鉴权二选一：① app_id + api_password（x-api-key 请求头）；"
              "② app_id + api_key + api_secret（HMAC-SHA256 握手签名）。"
-             "发音人需在讯飞控制台添加试用/购买；aue=lame 时自动带 sfl=1。",
+             "已内置讯飞基础发音人，可在「默认发音人」直接点选；其它音色需在讯飞控制台开通后用「手动添加音色」录入。"
+             "aue=lame 时自动带 sfl=1。",
+        voice_field="voice",
+        builtin_voices=IFLYTEK_BUILTIN_VOICES,
     ),
     ProviderTypeSpec(
         type="coze",
@@ -65,8 +81,10 @@ PROVIDER_TYPE_SPECS: list[ProviderTypeSpec] = [
              "placeholder": "https://api.coze.cn"},
             {"name": "speech_path", "label": "合成接口路径", "placeholder": "/v1/audio/speech"},
             {"name": "voices_path", "label": "音色列表路径", "placeholder": "/v1/audio/voices"},
-            {"name": "voice_id", "label": "默认音色 ID（可在下方下拉选择）",
-             "placeholder": "7426720361733046281（柔美女友）"},
+            {"name": "voice_id", "label": "默认音色（显示名称，保存 ID）",
+             "placeholder": "柔美女友（7426720361733046281）"},
+            {"name": "voices", "label": "自定义音色（JSON 数组，可手动添加）", "json": True, "array": True,
+             "placeholder": '[{"id":"7426720361733046281","name":"柔美女友","language":"中文"}]'},
             {"name": "audio_format", "label": "默认编码 wav/pcm/mp3/ogg_opus", "placeholder": "mp3"},
             {"name": "sample_rate", "label": "默认采样率", "placeholder": "24000"},
             {"name": "loudness_rate", "label": "默认音量增益 -50~100", "placeholder": "0"},

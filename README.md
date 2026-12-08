@@ -311,6 +311,18 @@ curl "http://localhost:8020/v1/audio/voices?model_type=big&page_size=50" \
 | `audio_format` | `mp3` | 编码：`wav` / `pcm` / `mp3` / `ogg_opus` |
 | `max_chunks` | `20` | 长文本最多切分段数 |
 
+**后台音色配置**：TTS 厂商配置表单里，「默认音色 / 默认发音人」按**音色名称**下拉选择，
+保存的仍是音色 ID（Coze）或 vcn（讯飞），也可手动输入任意 ID。音色来源分三类：
+
+- `builtin` 内置：讯飞已内置官方基础发音人 `讯飞小燕(x4_xiaoyan)`、`讯飞小露(x4_yezi)`、
+  `讯飞许久(aisjiuxu)`、`讯飞小婧(aisjinger)`、`讯飞许小宝(aisbabyxu)`，无需请求上游即可选择。
+- `upstream` 上游：Coze 通过 `listVoice` 实时拉取；打开配置表单时会自动解析已保存 ID 对应的名称。
+- `custom` 手动：配置表单点「手动添加音色」录入名称、ID/vcn、语言，随厂商配置保存到
+  `settings.voices`（JSON 数组），可与内置/上游音色合并展示，同名 ID 以手动录入为准。
+
+管理端接口 `POST /api/admin/providers/{id}/fetch-voices` 统一返回上述三类音色（含 `source` 标记），
+新建配置尚未保存时可传 `draft` + 表单凭证/设置直接预览。
+
 **请求参数映射**（对外默认走 Coze 路径，旧路径同时兼容）：
 
 - ASR：`POST /v1/audio/transcriptions`（multipart 文件上传）或
